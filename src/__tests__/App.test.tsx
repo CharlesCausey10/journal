@@ -56,7 +56,7 @@ describe('Journal app', () => {
     Object.defineProperty(window, 'journal', {
       configurable: true,
       value: {
-        blocks: { list: jest.fn().mockResolvedValue(blocks) },
+        blocks: { list: jest.fn().mockResolvedValue(blocks), listRemoved: jest.fn().mockResolvedValue([]) },
         entries: { listForDate: jest.fn().mockResolvedValue([]) },
         layout: { get: jest.fn().mockResolvedValue(layoutSettings) },
         settings: { setMoveCheckedToBottom: jest.fn().mockResolvedValue(undefined) },

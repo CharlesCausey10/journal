@@ -18,6 +18,13 @@ export interface Block {
   previousEntryBlockId: number | null;
 }
 
+export interface RemovedBlock {
+  id: number;
+  label: string;
+  placement: BlockPlacement;
+  entryCount: number;
+}
+
 export type ResetFrequency = 'daily' | 'weekly' | 'monthly' | 'yearly' | 'never';
 
 export type BlockPlacement =

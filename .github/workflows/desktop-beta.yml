@@ -1,11 +1,7 @@
-name: Retry Windows packaging or build beta
+name: Build beta
 on:
   push:
     tags: ['v*-beta.*']
-    branches: [codex/tauri-beta]
-    paths:
-      - .github/workflows/desktop-beta.yml
-      - scripts/windows-ci-webview-policy.ps1
 permissions:
   contents: write
 jobs:
@@ -13,7 +9,6 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Editing this workflow on the beta branch retries Windows packaging.
         # Version tags build both supported desktop installers.
         os: ${{ github.ref_type == 'tag' && fromJSON('["windows-latest","macos-15-intel"]') || fromJSON('["windows-latest"]') }}
     runs-on: ${{ matrix.os }}

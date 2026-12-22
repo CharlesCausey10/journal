@@ -60,6 +60,7 @@ beforeEach(() => {
             .map((item) => item.previousEntryBlockId === id ? { ...item, previousEntryBlockId: null } : item);
           return true;
         }),
+        listRemoved: jest.fn().mockResolvedValue([]),
         restore: jest.fn(async () => blocks),
         move: jest.fn(async () => blocks),
         updateSettings: jest.fn(async (id: number, update: Partial<Block>) => {
@@ -104,6 +105,77 @@ test('linked sections stay visible today even before they have anything to show'
   expect(screen.getByText('Yesterday')).toBeInTheDocument();
 });
 
+test('the add panel puts the cursor in its title once it is visible', async () => {
+  await renderJournal();
+  // Browsers ignore focus on hidden elements, but JSDOM allows it.
+  const panelVisibility: string[] = [];
+  const focus = HTMLElement.prototype.focus;
+  const spy = jest.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function focused(this: HTMLElement) {
+    const panel = this.closest<HTMLElement>('.add-section-panel');
+    if (panel) panelVisibility.push(panel.style.visibility);
+    focus.call(this);
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Add section' }));
+  expect(within(screen.getByRole('dialog', { name: 'Add a section' })).getByRole('textbox')).toHaveFocus();
+  expect(panelVisibility).toEqual(['visible']);
+  spy.mockRestore();
+});
+
+describe('tab row', () => {
+  // JSDOM has no layout, so give the row a width and the tools their real size.
+  const layOut = (rowWidth: number) => {
+    jest.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function width(this: HTMLElement) {
+      return this.classList.contains('region-tabs') ? rowWidth : 0;
+    });
+    jest.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function width(this: HTMLElement) {
+      if (!this.classList.contains('region-tabs-tools')) return 0;
+      return this.closest('.is-compact') ? 26 : 80;
+    });
+  };
+  const addRightTabs = (count: number) => {
+    for (let index = 0; index < count; index += 1) {
+      blocks.push(block({ id: 20 + index, label: `Extra ${index}`, placement: 'right', position: 2 + index }));
+    }
+  };
+  afterEach(() => jest.restoreAllMocks());
+
+  test('has no list button while every tab fits', async () => {
+    layOut(180);
+    await renderJournal();
+    expect(screen.queryByRole('button', { name: 'All right sidebar sections' })).not.toBeInTheDocument();
+  });
+
+  test('lists every section once the tabs no longer fit, by mouse and keyboard', async () => {
+    layOut(300);
+    addRightTabs(4);
+    await renderJournal();
+    const more = screen.getByRole('button', { name: 'All right sidebar sections' });
+    fireEvent.click(more);
+    const menu = screen.getByRole('menu');
+    expect(within(menu).getAllByRole('menuitemradio').map((item) => item.textContent))
+      .toEqual(['Tasks', 'Goals', 'Extra 0', 'Extra 1', 'Extra 2', 'Extra 3']);
+    expect(within(menu).getByRole('menuitemradio', { name: 'Tasks' })).toHaveFocus();
+    fireEvent.keyDown(document.activeElement!, { key: 'End' });
+    expect(within(menu).getByRole('menuitemradio', { name: 'Extra 3' })).toHaveFocus();
+    fireEvent.click(document.activeElement!);
+    expect(screen.getByRole('tab', { name: 'Extra 3' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    expect(more).toHaveFocus();
+    fireEvent.click(more);
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+  });
+
+  test('a tab can be dragged to move its section', async () => {
+    await renderJournal();
+    const dataTransfer = { setData: jest.fn(), setDragImage: jest.fn(), effectAllowed: '' };
+    fireEvent.dragStart(screen.getByRole('tab', { name: 'Goals' }), { dataTransfer });
+    expect(dataTransfer.setData).toHaveBeenCalledWith('application/x-journal-section', '3');
+    // The open card is Tasks, so it must not stand in for Goals.
+    expect(dataTransfer.setDragImage).not.toHaveBeenCalled();
+  });
+});
+
 test('double-clicking a title renames it, with undo', async () => {
   await renderJournal();
   fireEvent.doubleClick(screen.getByText('Notes'));
@@ -111,13 +183,13 @@ test('double-clicking a title renames it, with undo', async () => {
   fireEvent.change(input, { target: { value: 'Morning pages' } });
   await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }); });
 
-  expect(window.journal.blocks.updateSettings).toHaveBeenCalledWith(1, { label: 'Morning pages' }, '2026-10-22');
+  expect(window.journal.blocks.updateSettings).toHaveBeenCalledWith(1, { label: 'Morning pages' }, '2026-10-22', false);
   expect(screen.getByText('Morning pages')).toBeInTheDocument();
   const notice = screen.getByRole('status');
   expect(notice).toHaveTextContent('Renamed “Notes” to “Morning pages”.');
 
   await act(async () => { fireEvent.click(within(notice).getByRole('button', { name: 'Undo' })); });
-  expect(window.journal.blocks.updateSettings).toHaveBeenLastCalledWith(1, { label: 'Notes' }, '2026-10-22');
+  expect(window.journal.blocks.updateSettings).toHaveBeenLastCalledWith(1, { label: 'Notes' }, '2026-10-22', true);
   expect(screen.getByText('Notes')).toBeInTheDocument();
 });
 
@@ -200,11 +272,11 @@ test('changing when a section starts fresh can be undone', async () => {
   await act(async () => {
     fireEvent.change(within(panel).getByRole('combobox', { name: 'Starts fresh' }), { target: { value: 'weekly' } });
   });
-  expect(window.journal.blocks.updateSettings).toHaveBeenCalledWith(1, { resetFrequency: 'weekly' }, '2026-10-22');
+  expect(window.journal.blocks.updateSettings).toHaveBeenCalledWith(1, { resetFrequency: 'weekly' }, '2026-10-22', false);
   const notice = screen.getByRole('status');
   expect(notice).toHaveTextContent('“Notes” now starts fresh every week.');
   await act(async () => { fireEvent.click(within(notice).getByRole('button', { name: 'Undo' })); });
-  expect(window.journal.blocks.updateSettings).toHaveBeenLastCalledWith(1, { resetFrequency: 'daily' }, '2026-10-22');
+  expect(window.journal.blocks.updateSettings).toHaveBeenLastCalledWith(1, { resetFrequency: 'daily' }, '2026-10-22', true);
 });
 
 test('moving a section from settings can be undone', async () => {
@@ -250,7 +322,7 @@ test('a title typed in section settings is kept when clicking away', async () =>
   await act(async () => { fireEvent.pointerDown(document.body); });
   expect(screen.queryByRole('dialog', { name: 'Notes settings' })).not.toBeInTheDocument();
   expect(window.journal.blocks.updateSettings).toHaveBeenCalledTimes(1);
-  expect(window.journal.blocks.updateSettings).toHaveBeenCalledWith(1, { label: 'Pages' }, '2026-10-22');
+  expect(window.journal.blocks.updateSettings).toHaveBeenCalledWith(1, { label: 'Pages' }, '2026-10-22', false);
 });
 
 test('Enter then blur in the settings title renames once, and Escape drops the edit', async () => {
@@ -298,4 +370,19 @@ test('a section that others show cannot be linked to another section', async () 
   fireEvent.click(screen.getByRole('button', { name: 'Settings for Notes' }));
   const panel = screen.getByRole('dialog', { name: 'Notes settings' });
   expect(within(panel).getByRole('combobox', { name: 'Shows' })).toBeDisabled();
+});
+
+test('Settings brings back a removed section with its saved entries', async () => {
+  const removed = block({ id: 7, label: 'Reading log', placement: 'left', position: 1 });
+  jest.mocked(window.journal.blocks.listRemoved)
+    .mockResolvedValue([{ id: 7, label: 'Reading log', placement: 'left', entryCount: 12 }]);
+  jest.mocked(window.journal.blocks.restore).mockResolvedValue([...blocks, removed]);
+  await renderJournal();
+  fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+  const restore = await screen.findByRole('button', { name: 'Restore Reading log' });
+  expect(screen.getByRole('dialog', { name: 'Settings' })).toHaveTextContent('Left sidebar · 12 saved entries');
+  await act(async () => { fireEvent.click(restore); });
+  expect(window.journal.blocks.restore).toHaveBeenCalledWith(7, 'left', 1, []);
+  expect(screen.queryByRole('button', { name: 'Restore Reading log' })).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Settings for Reading log' })).toBeInTheDocument();
 });

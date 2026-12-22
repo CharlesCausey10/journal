@@ -22,8 +22,8 @@ release/app/dist
 release/build
 output/tauri-toolchain/
 /output/test-temp/
+/output/tsc/
 /output/tauri-prototype/
-.erb/dll
 
 .idea
 npm-debug.log.*
