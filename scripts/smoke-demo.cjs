@@ -86,10 +86,8 @@ async function main() {
     socket = new WebSocket(page.webSocketDebuggerUrl);
     await once(socket, 'open');
 
-    const replies = new Map();
     socket.addEventListener('message', ({ data }) => {
-      const { id, result, error, method } = JSON.parse(data);
-      if (id) replies.get(id)?.(result);
+      const { error, method } = JSON.parse(data);
       if (error || EVENTS.has(method)) chromeOutput += `${data}\n`;
     });
     let nextId = 0;
@@ -98,7 +96,12 @@ async function main() {
       nextId += 1;
       const id = nextId;
       const reply = new Promise((resolve) => {
-        replies.set(id, resolve);
+        socket.addEventListener('message', function receive({ data }) {
+          const message = JSON.parse(data);
+          if (message.id !== id) return;
+          socket.removeEventListener('message', receive);
+          resolve(message.result);
+        });
       });
       socket.send(JSON.stringify({ id, method, params }));
       return Promise.race([reply, wait(5_000)]);
