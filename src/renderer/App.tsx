@@ -17,6 +17,7 @@ import type {
   Entry,
   FontFamily,
   LayoutSettings,
+  RemovedBlock,
   ResetFrequency,
 } from '../shared/journal';
 import { quoteForDate } from './dailyQuotes';
@@ -1026,7 +1027,7 @@ function SectionSettings({
         </label>
         <div className="section-settings-footer">
           <button type="button" className="remove-section-button" onClick={onRemove}>Remove section</button>
-          <span className="setting-help">You can undo this. Saved entries are kept.</span>
+          <span className="setting-help">Saved entries are kept. Bring it back any time from Settings.</span>
         </div>
       </div>
     </section>
@@ -1285,6 +1286,7 @@ function Home() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [activeDialog, setActiveDialog] = useState<SettingsTab | null>(null);
+  const [removedBlocks, setRemovedBlocks] = useState<RemovedBlock[]>([]);
   const [settingsFor, setSettingsFor] = useState<{ blockId: number; focus?: SettingsFocus } | null>(null);
   const [addPanel, setAddPanel] = useState<{ anchor: string; placement: BlockPlacement } | null>(null);
   const [renamingBlockId, setRenamingBlockId] = useState<number | null>(null);
@@ -1716,6 +1718,31 @@ function Home() {
     });
   };
 
+  // Settings lists removed sections, so they can come back after Undo is gone.
+  useEffect(() => {
+    if (!activeDialog) return undefined;
+    let isCurrent = true;
+    window.journal.blocks.listRemoved()
+      .then((removed) => { if (isCurrent) setRemovedBlocks(removed); return undefined; })
+      .catch(() => { if (isCurrent) setRemovedBlocks([]); });
+    return () => { isCurrent = false; };
+  }, [activeDialog]);
+
+  const restoreRemoved = async (removed: RemovedBlock) => {
+    try {
+      setSettingsError('');
+      const restored = await window.journal.blocks.restore(
+        removed.id, removed.placement, groupedBlocks(removed.placement, blocksRef.current).length, [],
+      );
+      setRemovedBlocks((previous) => previous.filter((item) => item.id !== removed.id));
+      applyBlockList(restored, removed.id);
+      await refreshEntries();
+      flashSection(removed.id);
+    } catch {
+      setSettingsError('Could not restore this section.');
+    }
+  };
+
   // ---- Section actions --------------------------------------------------------
 
   const addSection = async (
@@ -1785,12 +1812,14 @@ function Home() {
       label?: string;
       previousEntryBlockId?: number | null;
     },
+    undo = false,
   ) => {
     try {
       const updatedBlock = await window.journal.blocks.updateSettings(
         blockId,
         update,
         entryDate < today() ? today() : entryDate,
+        undo,
       );
       setBlocks((previous) =>
         previous.map((block) =>
@@ -1824,7 +1853,7 @@ function Home() {
     const saved = await updatePanelSettings(block.id, update);
     if (saved) {
       showUndo(message, async () => {
-        const restored = await updatePanelSettings(block.id, previous);
+        const restored = await updatePanelSettings(block.id, previous, true);
         if (restored) flashSection(block.id);
       });
     }
@@ -2232,6 +2261,24 @@ function Home() {
                   <p className="dialog-help settings-layout-help">
                     To change a section, hover over it and use its gear. Double-click a title (or press F2 inside the section) to rename it, and drag its tab or dotted handle to move it.
                   </p>
+                  {removedBlocks.length > 0 && (
+                    <section className="removed-sections" aria-labelledby="removed-sections-title">
+                      <h3 id="removed-sections-title">Removed sections</h3>
+                      <ul>
+                        {removedBlocks.map((removed) => (
+                          <li key={removed.id}>
+                            <span>
+                              <strong>{removed.label}</strong>
+                              <small>
+                                {sectionTitles[removed.placement]} · {removed.entryCount === 1 ? '1 saved entry' : `${removed.entryCount} saved entries`}
+                              </small>
+                            </span>
+                            <button type="button" aria-label={`Restore ${removed.label}`} onClick={() => void restoreRemoved(removed)}>Restore</button>
+                          </li>
+                        ))}
+                      </ul>
+                    </section>
+                  )}
                   {settingsError && <p className="dialog-error" role="alert">{settingsError}</p>}
 
                 </div>
