@@ -1,0 +1,28 @@
+# Compiles the desktop app's own database code (../src-tauri/src) for the browser.
+[package]
+name = "journal-demo"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+# Keep these in step with src-tauri/Cargo.toml.
+[dependencies]
+rusqlite = { version = "0.32", features = ["bundled", "backup"] }
+serde_json = "1"
+chrono = "0.4"
+uuid = { version = "1", features = ["v4"] }
+anyhow = "1"
+
+# The shared files' own tests use this. They run with `npm run test:native`.
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1
+opt-level = "s"
+panic = "abort"
