@@ -1,8 +1,9 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type {
   ComponentType,
   CSSProperties,
   DragEvent as ReactDragEvent,
+  KeyboardEvent as ReactKeyboardEvent,
   PointerEvent,
   ReactNode,
   RefObject,
@@ -131,6 +132,14 @@ function PlusIcon() {
   return (
     <svg viewBox="0 0 20 20" aria-hidden="true">
       <path d="M10 4.5v11M4.5 10h11" />
+    </svg>
+  );
+}
+
+function ChevronDownIcon() {
+  return (
+    <svg viewBox="0 0 20 20" aria-hidden="true">
+      <path d="m5.5 8 4.5 4.5L14.5 8" />
     </svg>
   );
 }
@@ -520,6 +529,217 @@ function useFloatingPanel(
       positionRef.current = () => {};
     };
   }, [anchorSelector, panelRef]);
+}
+
+// Below this width the tab row keeps only the gear next to the tabs. Moving is
+// still possible by dragging a tab or from the gear, and adding from the toolbar.
+const COMPACT_TAB_ROW_PX = 360;
+// Matches the min-width of .region-tab.
+const TAB_MIN_WIDTH_PX = 72;
+
+// The tabs of a region with several sections. Tabs and tools each get their own
+// space, so they never overlap. Tabs shorten first; once they can't get any
+// narrower the row scrolls and a button lists every section by its full name.
+function RegionTabs({
+  regionName,
+  blocks,
+  activeId,
+  renamingId,
+  titleFor,
+  tools,
+  onSelect,
+  onRename,
+  onDragStart,
+  onDragEnd,
+}: {
+  regionName: string;
+  blocks: Block[];
+  activeId: number;
+  renamingId: number | null;
+  titleFor: (block: Block) => ReactNode;
+  tools: ReactNode;
+  onSelect: (block: Block) => void;
+  onRename: (block: Block) => void;
+  onDragStart: (block: Block, event: ReactDragEvent<HTMLButtonElement>) => void;
+  onDragEnd: () => void;
+}) {
+  const rowRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const toolsRef = useRef<HTMLDivElement>(null);
+  const [rowWidth, setRowWidth] = useState(0);
+  const [overflowing, setOverflowing] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuId = useId();
+  const compact = rowWidth > 0 && rowWidth < COMPACT_TAB_ROW_PX;
+
+  useLayoutEffect(() => {
+    const row = rowRef.current;
+    if (!row) return undefined;
+    const measure = () => setRowWidth(row.clientWidth);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(row);
+    return () => observer.disconnect();
+  }, []);
+
+  // Work from the narrowest the tabs can get and the room without the list
+  // button, so that showing the button can't change the answer.
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!list || !toolsRef.current) return;
+    const gap = parseFloat(getComputedStyle(rowRef.current!).columnGap) || 0;
+    const available = rowRef.current!.clientWidth - toolsRef.current.offsetWidth - gap;
+    const listGap = parseFloat(getComputedStyle(list).columnGap) || 0;
+    const needed = blocks.length * (TAB_MIN_WIDTH_PX + listGap) - listGap;
+    const next = rowRef.current!.clientWidth > 0 && needed > available;
+    setOverflowing(next);
+    if (!next) setMenuOpen(false);
+  }, [blocks.length, rowWidth, compact]);
+
+  // Keep the selected tab in view when it, or the room for it, changes.
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    const tab = list?.querySelector('[aria-selected="true"], .region-tab-renaming');
+    if (!list || !tab) return;
+    const listRect = list.getBoundingClientRect();
+    const tabRect = tab.getBoundingClientRect();
+    if (tabRect.left < listRect.left) list.scrollLeft -= listRect.left - tabRect.left;
+    else if (tabRect.right > listRect.right) list.scrollLeft += tabRect.right - listRect.right;
+  }, [activeId, renamingId, rowWidth, overflowing]);
+
+  return (
+    <>
+      <div ref={rowRef} className={`region-tabs section-heading${compact ? ' is-compact' : ''}${overflowing ? ' is-overflowing' : ''}`}>
+        <div ref={listRef} className="region-tab-list" role="tablist" aria-label={`${regionName} sections`}>
+          {blocks.map((block) => (
+            renamingId === block.id ? (
+              <span key={block.id} className="region-tab region-tab-renaming">
+                {titleFor(block)}
+              </span>
+            ) : (
+              <button
+                key={block.id}
+                className="region-tab"
+                type="button"
+                role="tab"
+                aria-selected={activeId === block.id}
+                title={`${block.label}\nDouble-click to rename, drag to move`}
+                draggable
+                onDragStart={(event) => onDragStart(block, event)}
+                onDragEnd={onDragEnd}
+                onClick={() => onSelect(block)}
+                onDoubleClick={() => onRename(block)}
+                onKeyDown={(event) => {
+                  if (event.key === 'F2') {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    onRename(block);
+                  }
+                }}
+              >
+                {block.label}
+              </button>
+            )
+          ))}
+        </div>
+        {overflowing && (
+          <button
+            type="button"
+            className="section-tool region-tabs-more"
+            aria-label={`All ${regionName.toLowerCase()} sections`}
+            title="Show all sections here"
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            data-tabs-menu-anchor={menuId}
+            onClick={() => setMenuOpen((open) => !open)}
+          >
+            <ChevronDownIcon />
+          </button>
+        )}
+        <div ref={toolsRef} className="region-tabs-tools">{tools}</div>
+      </div>
+      {overflowing && menuOpen && (
+        <TabsMenu
+          label={`All ${regionName.toLowerCase()} sections`}
+          blocks={blocks}
+          activeId={activeId}
+          anchorSelector={`[data-tabs-menu-anchor="${menuId}"]`}
+          onSelect={onSelect}
+          onClose={() => setMenuOpen(false)}
+        />
+      )}
+    </>
+  );
+}
+
+function TabsMenu({
+  label,
+  blocks,
+  activeId,
+  anchorSelector,
+  onSelect,
+  onClose,
+}: {
+  label: string;
+  blocks: Block[];
+  activeId: number;
+  anchorSelector: string;
+  onSelect: (block: Block) => void;
+  onClose: () => void;
+}) {
+  const menuRef = useRef<HTMLDivElement>(null);
+  const close = (returnFocus: boolean) => {
+    if (returnFocus) (document.querySelector(anchorSelector) as HTMLElement | null)?.focus();
+    onClose();
+  };
+  useFloatingPanel(menuRef, anchorSelector, close);
+
+  useLayoutEffect(() => {
+    menuRef.current?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus();
+  }, []);
+
+  const moveFocus = (event: ReactKeyboardEvent) => {
+    const items = Array.from(menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitemradio"]') ?? []);
+    const current = items.indexOf(document.activeElement as HTMLElement);
+    const targets: Record<string, number> = {
+      ArrowDown: (current + 1) % items.length,
+      ArrowUp: (current - 1 + items.length) % items.length,
+      Home: 0,
+      End: items.length - 1,
+    };
+    if (event.key === 'Tab') close(true);
+    else if (event.key in targets) {
+      event.preventDefault();
+      items[targets[event.key]]?.focus();
+    }
+  };
+
+  return (
+    <div
+      ref={menuRef}
+      className="floating-panel tabs-menu"
+      role="menu"
+      tabIndex={-1}
+      aria-label={label}
+      onKeyDown={moveFocus}
+    >
+      {blocks.map((block) => (
+        <button
+          key={block.id}
+          type="button"
+          role="menuitemradio"
+          tabIndex={-1}
+          aria-checked={block.id === activeId}
+          onClick={() => {
+            onSelect(block);
+            close(true);
+          }}
+        >
+          {block.label}
+        </button>
+      ))}
+    </div>
+  );
 }
 
 function TemplateEditor({
@@ -1645,8 +1865,9 @@ function Home() {
     event.dataTransfer.setData('application/x-journal-section', String(block.id));
     event.dataTransfer.setData('text/plain', block.label);
     event.dataTransfer.effectAllowed = 'move';
+    // A tab that isn't open drags as itself, since the card shows another section.
     const card = event.currentTarget.closest('[data-section-card]');
-    if (card && typeof event.dataTransfer.setDragImage === 'function') {
+    if (card?.getAttribute('data-section-card') === String(block.id) && typeof event.dataTransfer.setDragImage === 'function') {
       event.dataTransfer.setDragImage(card, 24, 18);
     }
     setSettingsFor(null);
@@ -1817,43 +2038,22 @@ function Home() {
         data-section-card={active?.id}
       >
         {regionBlocks.length > 1 ? (
-          <div className="region-tabs section-heading">
-            <div className="region-tab-list" role="tablist" aria-label={`${sectionTitles[placement]} sections`}>
-              {regionBlocks.map((block) => (
-                renamingBlockId === block.id ? (
-                  <span key={block.id} className="region-tab region-tab-renaming">
-                    {titleFor(block)}
-                  </span>
-                ) : (
-                  <button
-                    key={block.id}
-                    className="region-tab"
-                    type="button"
-                    role="tab"
-                    aria-selected={active?.id === block.id}
-                    title="Double-click to rename"
-                    onClick={() => setSelectedBlock(placement, block.id)}
-                    onDoubleClick={() => {
-                      setSelectedBlock(placement, block.id);
-                      setSettingsFor(null);
-                      setRenamingBlockId(block.id);
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.key === 'F2') {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        setSelectedBlock(placement, block.id);
-                        setRenamingBlockId(block.id);
-                      }
-                    }}
-                  >
-                    {block.label}
-                  </button>
-                )
-              ))}
-            </div>
-            {active && toolsFor(active)}
-          </div>
+          <RegionTabs
+            regionName={sectionTitles[placement]}
+            blocks={regionBlocks}
+            activeId={active.id}
+            renamingId={renamingBlockId}
+            titleFor={titleFor}
+            tools={toolsFor(active)}
+            onSelect={(block) => setSelectedBlock(placement, block.id)}
+            onRename={(block) => {
+              setSelectedBlock(placement, block.id);
+              setSettingsFor(null);
+              setRenamingBlockId(block.id);
+            }}
+            onDragStart={startDrag}
+            onDragEnd={endDrag}
+          />
         ) : active ? (
           <div className="region-title section-heading">
             {titleFor(active)}
@@ -2024,7 +2224,7 @@ function Home() {
                     Move checked items to the bottom of the checklist
                   </label>
                   <p className="dialog-help settings-layout-help">
-                    To change a section, hover over it and use its gear. Double-click a title (or press F2 inside the section) to rename it, and drag the dotted handle to move it.
+                    To change a section, hover over it and use its gear. Double-click a title (or press F2 inside the section) to rename it, and drag its tab or dotted handle to move it.
                   </p>
                   {settingsError && <p className="dialog-error" role="alert">{settingsError}</p>}
 

@@ -288,8 +288,12 @@ html[data-startup-state="loading"] .journal-page {
 }
 
 .journal-page button.region-tab {
-  flex: 0 0 auto;
-  padding: 7px 16px;
+  flex: 0 1 auto;
+  min-width: 72px;
+  overflow: hidden;
+  padding: 7px 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   border: 1px solid var(--card-border);
   border-radius: 6px 6px 0 0;
   background: var(--card-heading);
@@ -1205,23 +1209,67 @@ html[data-startup-state="loading"] .journal-page {
   gap: 3px;
   min-width: 0;
   overflow-x: auto;
+  /* A scrollbar would cover the tabs; the list button shows there are more. */
+  scrollbar-width: none;
 }
 
-/* Over the tab strip the tools float instead of taking room from the tabs. */
-.region-tabs > .section-tools {
-  position: absolute;
-  z-index: 2;
-  top: 4px;
-  right: 0;
-  padding: 1px;
-  border-radius: 6px;
-  background: var(--theme-page);
-  box-shadow: -8px 0 8px -4px var(--theme-page);
+.region-tab-list::-webkit-scrollbar { display: none; }
+
+.region-tabs-tools {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+}
+
+.journal-page button.region-tabs-more {
+  flex: 0 0 auto;
+  align-self: center;
+}
+
+/* Once the row scrolls anyway, leave enough of each title to recognize it. */
+.journal-page .is-overflowing button.region-tab {
+  flex-shrink: 0;
+  max-width: min(150px, 100%);
+}
+
+.region-tabs.is-compact .section-tool:is(.section-drag-handle, [data-add-anchor]) {
+  display: none;
+}
+
+.floating-panel.tabs-menu {
+  width: max-content;
+  min-width: 160px;
+  max-width: min(320px, calc(100vw - 16px));
+  padding: 4px;
+  overflow-y: auto;
+}
+
+.journal-page .tabs-menu button {
+  flex: 0 0 auto;
+  padding: 7px 10px;
+  border-color: transparent;
+  border-radius: 5px;
+  background: transparent;
+  box-shadow: none;
+  font-size: 0.88rem;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
+.journal-page .tabs-menu button:hover,
+.journal-page .tabs-menu button:focus-visible {
+  background: var(--theme-control-hover);
+}
+
+.journal-page .tabs-menu button[aria-checked='true'] {
+  background: var(--theme-highlight);
+  font-weight: 700;
 }
 
 .region-tab-renaming {
   display: flex;
   flex: 0 0 auto;
+  max-width: 100%;
   align-items: center;
   padding: 4px 10px;
   border: 1px solid var(--card-border);
