@@ -11,6 +11,16 @@ const { setTimeout: wait } = require('node:timers/promises');
 
 const PAGE = 'http://127.0.0.1:1422/';
 const LIMIT_MS = 90_000;
+// Reported when the check fails.
+const EVENTS = new Set([
+  'Inspector.targetCrashed',
+  'Log.entryAdded',
+  'Page.frameNavigated',
+  'Page.javascriptDialogOpening',
+  'Page.loadEventFired',
+  'Runtime.consoleAPICalled',
+  'Runtime.exceptionThrown',
+]);
 
 async function main() {
   // Fail with the reason instead of holding a CI runner until its time limit.
@@ -42,7 +52,8 @@ async function main() {
       '--no-sandbox',
       '--remote-debugging-port=0',
       `--user-data-dir=${profile}`,
-      PAGE,
+      '--no-first-run',
+      'about:blank',
     ],
     { stdio: ['ignore', 'ignore', 'pipe'] },
   );
@@ -57,7 +68,7 @@ async function main() {
       });
       chrome.on('error', reject);
       chrome.on('exit', () =>
-        reject(new Error(`Chrome closed early:\n${chromeOutput}`)),
+        reject(new Error('Chrome closed early')),
       );
     });
     enter('Finding the page');
@@ -66,7 +77,9 @@ async function main() {
       const targets = await fetch(`http://127.0.0.1:${port}/json/list`, {
         signal: AbortSignal.timeout(5_000),
       });
-      page = (await targets.json()).find(({ url }) => url.startsWith(PAGE));
+      page = (await targets.json()).find(
+        ({ type, url }) => type === 'page' && url === 'about:blank',
+      );
       if (!page) await wait(100);
     }
     enter('Connecting to the page');
@@ -75,25 +88,28 @@ async function main() {
 
     const replies = new Map();
     socket.addEventListener('message', ({ data }) => {
-      const { id, result } = JSON.parse(data);
-      replies.get(id)?.(result);
+      const { id, result, error, method } = JSON.parse(data);
+      if (id) replies.get(id)?.(result);
+      if (error || EVENTS.has(method)) chromeOutput += `${data}\n`;
     });
     let nextId = 0;
-    const evaluate = async (expression) => {
+    // A reload can drop a reply, so callers get nothing and ask again.
+    const send = (method, params) => {
       nextId += 1;
       const id = nextId;
       const reply = new Promise((resolve) => {
         replies.set(id, resolve);
       });
-      socket.send(
-        JSON.stringify({
-          id,
-          method: 'Runtime.evaluate',
-          params: { expression, awaitPromise: true, returnByValue: true },
-        }),
-      );
-      // A reload can drop the reply, so callers get nothing and ask again.
-      return (await Promise.race([reply, wait(5_000)]))?.result?.value;
+      socket.send(JSON.stringify({ id, method, params }));
+      return Promise.race([reply, wait(5_000)]);
+    };
+    const evaluate = async (expression) => {
+      const reply = await send('Runtime.evaluate', {
+        expression,
+        awaitPromise: true,
+        returnByValue: true,
+      });
+      return reply?.result?.value;
     };
     const waitForText = async (text) => {
       const deadline = Date.now() + 20_000;
@@ -106,6 +122,14 @@ async function main() {
       throw new Error(`"${text}" did not appear. The page shows:\n${shown}`);
     };
 
+    // Connect before opening the demo so its errors are recorded from the start.
+    enter('Opening the demo');
+    await Promise.all(
+      ['Page', 'Runtime', 'Log', 'Inspector'].map((domain) =>
+        send(`${domain}.enable`),
+      ),
+    );
+    await send('Page.navigate', { url: PAGE });
     enter('Waiting for the sample entries');
     await waitForText('Finally fixed the wobbly kitchen shelf');
     enter('Adding a section and reloading');
@@ -114,6 +138,9 @@ async function main() {
     );
     await waitForText('Smoke test');
     console.log('The demo shows its sample entries and keeps changes.');
+  } catch (error) {
+    console.error(`Chrome's output:\n${chromeOutput}`);
+    throw error;
   } finally {
     socket?.close();
     chrome.kill('SIGKILL');
