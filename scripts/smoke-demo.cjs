@@ -10,15 +10,32 @@ const { createInterface } = require('node:readline');
 const { setTimeout: wait } = require('node:timers/promises');
 
 const PAGE = 'http://127.0.0.1:1422/';
+const LIMIT_MS = 90_000;
 
 async function main() {
+  // Fail with the reason instead of holding a CI runner until its time limit.
+  let stage;
+  let chromeOutput = '';
+  let chrome;
+  const enter = (name) => {
+    stage = name;
+    console.log(name);
+  };
+  const watchdog = setTimeout(() => {
+    console.error(`Timed out: ${stage}\nChrome's output:\n${chromeOutput}`);
+    chrome?.kill('SIGKILL');
+    process.exit(1);
+  }, LIMIT_MS);
+
+  enter('Starting the preview server');
   const { preview } = await import('vite');
   const server = await preview({
     configFile: 'vite.demo.config.mts',
     preview: { host: '127.0.0.1', port: 1422, strictPort: true },
   });
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'journal-demo-'));
-  const chrome = spawn(
+  enter('Starting Chrome');
+  chrome = spawn(
     process.env.CHROME_PATH || 'google-chrome',
     [
       '--headless',
@@ -32,14 +49,27 @@ async function main() {
   const exited = once(chrome, 'exit');
   let socket;
   try {
-    let port;
-    for await (const line of createInterface({ input: chrome.stderr })) {
-      port = line.match(/DevTools listening on ws:\/\/[^:]+:(\d+)/)?.[1];
-      if (port) break;
+    const port = await new Promise((resolve, reject) => {
+      createInterface({ input: chrome.stderr }).on('line', (line) => {
+        chromeOutput += `${line}\n`;
+        const match = line.match(/DevTools listening on ws:\/\/[^:]+:(\d+)/);
+        if (match) resolve(match[1]);
+      });
+      chrome.on('error', reject);
+      chrome.on('exit', () =>
+        reject(new Error(`Chrome closed early:\n${chromeOutput}`)),
+      );
+    });
+    enter('Finding the page');
+    let page;
+    while (!page) {
+      const targets = await fetch(`http://127.0.0.1:${port}/json/list`, {
+        signal: AbortSignal.timeout(5_000),
+      });
+      page = (await targets.json()).find(({ url }) => url.startsWith(PAGE));
+      if (!page) await wait(100);
     }
-    chrome.stderr.resume();
-    const targets = await fetch(`http://127.0.0.1:${port}/json/list`);
-    const page = (await targets.json()).find(({ type }) => type === 'page');
+    enter('Connecting to the page');
     socket = new WebSocket(page.webSocketDebuggerUrl);
     await once(socket, 'open');
 
@@ -62,7 +92,8 @@ async function main() {
           params: { expression, awaitPromise: true, returnByValue: true },
         }),
       );
-      return (await reply)?.result?.value;
+      // A reload can drop the reply, so callers get nothing and ask again.
+      return (await Promise.race([reply, wait(5_000)]))?.result?.value;
     };
     const waitForText = async (text) => {
       const deadline = Date.now() + 20_000;
@@ -75,7 +106,9 @@ async function main() {
       throw new Error(`"${text}" did not appear. The page shows:\n${shown}`);
     };
 
+    enter('Waiting for the sample entries');
     await waitForText('Finally fixed the wobbly kitchen shelf');
+    enter('Adding a section and reloading');
     await evaluate(
       "journal.blocks.add('Smoke test', 'center').then(() => { setTimeout(() => location.reload()); })",
     );
@@ -83,10 +116,11 @@ async function main() {
     console.log('The demo shows its sample entries and keeps changes.');
   } finally {
     socket?.close();
-    chrome.kill();
+    chrome.kill('SIGKILL');
     await exited;
     fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
     await server.close();
+    clearTimeout(watchdog);
   }
 }
 
