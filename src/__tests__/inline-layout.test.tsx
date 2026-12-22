@@ -104,6 +104,61 @@ test('linked sections stay visible today even before they have anything to show'
   expect(screen.getByText('Yesterday')).toBeInTheDocument();
 });
 
+describe('tab row', () => {
+  // JSDOM has no layout, so give the row a width and the tools their real size.
+  const layOut = (rowWidth: number) => {
+    jest.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function width(this: HTMLElement) {
+      return this.classList.contains('region-tabs') ? rowWidth : 0;
+    });
+    jest.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function width(this: HTMLElement) {
+      if (!this.classList.contains('region-tabs-tools')) return 0;
+      return this.closest('.is-compact') ? 26 : 80;
+    });
+  };
+  const addRightTabs = (count: number) => {
+    for (let index = 0; index < count; index += 1) {
+      blocks.push(block({ id: 20 + index, label: `Extra ${index}`, placement: 'right', position: 2 + index }));
+    }
+  };
+  afterEach(() => jest.restoreAllMocks());
+
+  test('has no list button while every tab fits', async () => {
+    layOut(180);
+    await renderJournal();
+    expect(screen.queryByRole('button', { name: 'All right sidebar sections' })).not.toBeInTheDocument();
+  });
+
+  test('lists every section once the tabs no longer fit, by mouse and keyboard', async () => {
+    layOut(300);
+    addRightTabs(4);
+    await renderJournal();
+    const more = screen.getByRole('button', { name: 'All right sidebar sections' });
+    fireEvent.click(more);
+    const menu = screen.getByRole('menu');
+    expect(within(menu).getAllByRole('menuitemradio').map((item) => item.textContent))
+      .toEqual(['Tasks', 'Goals', 'Extra 0', 'Extra 1', 'Extra 2', 'Extra 3']);
+    expect(within(menu).getByRole('menuitemradio', { name: 'Tasks' })).toHaveFocus();
+    fireEvent.keyDown(document.activeElement!, { key: 'End' });
+    expect(within(menu).getByRole('menuitemradio', { name: 'Extra 3' })).toHaveFocus();
+    fireEvent.click(document.activeElement!);
+    expect(screen.getByRole('tab', { name: 'Extra 3' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    expect(more).toHaveFocus();
+    fireEvent.click(more);
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+  });
+
+  test('a tab can be dragged to move its section', async () => {
+    await renderJournal();
+    const dataTransfer = { setData: jest.fn(), setDragImage: jest.fn(), effectAllowed: '' };
+    fireEvent.dragStart(screen.getByRole('tab', { name: 'Goals' }), { dataTransfer });
+    expect(dataTransfer.setData).toHaveBeenCalledWith('application/x-journal-section', '3');
+    // The open card is Tasks, so it must not stand in for Goals.
+    expect(dataTransfer.setDragImage).not.toHaveBeenCalled();
+  });
+});
+
 test('double-clicking a title renames it, with undo', async () => {
   await renderJournal();
   fireEvent.doubleClick(screen.getByText('Notes'));
@@ -298,59 +353,4 @@ test('a section that others show cannot be linked to another section', async () 
   fireEvent.click(screen.getByRole('button', { name: 'Settings for Notes' }));
   const panel = screen.getByRole('dialog', { name: 'Notes settings' });
   expect(within(panel).getByRole('combobox', { name: 'Shows' })).toBeDisabled();
-});
-
-describe('tab row', () => {
-  // JSDOM has no layout, so give the row a width and the tools their real size.
-  const layOut = (rowWidth: number) => {
-    jest.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function width(this: HTMLElement) {
-      return this.classList.contains('region-tabs') ? rowWidth : 0;
-    });
-    jest.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function width(this: HTMLElement) {
-      if (!this.classList.contains('region-tabs-tools')) return 0;
-      return this.closest('.is-compact') ? 26 : 80;
-    });
-  };
-  const addRightTabs = (count: number) => {
-    for (let index = 0; index < count; index += 1) {
-      blocks.push(block({ id: 20 + index, label: `Extra ${index}`, placement: 'right', position: 2 + index }));
-    }
-  };
-  afterEach(() => jest.restoreAllMocks());
-
-  test('has no list button while every tab fits', async () => {
-    layOut(180);
-    await renderJournal();
-    expect(screen.queryByRole('button', { name: 'All right sidebar sections' })).not.toBeInTheDocument();
-  });
-
-  test('lists every section once the tabs no longer fit, by mouse and keyboard', async () => {
-    layOut(300);
-    addRightTabs(4);
-    await renderJournal();
-    const more = screen.getByRole('button', { name: 'All right sidebar sections' });
-    fireEvent.click(more);
-    const menu = screen.getByRole('menu');
-    expect(within(menu).getAllByRole('menuitemradio').map((item) => item.textContent))
-      .toEqual(['Tasks', 'Goals', 'Extra 0', 'Extra 1', 'Extra 2', 'Extra 3']);
-    expect(within(menu).getByRole('menuitemradio', { name: 'Tasks' })).toHaveFocus();
-    fireEvent.keyDown(document.activeElement!, { key: 'End' });
-    expect(within(menu).getByRole('menuitemradio', { name: 'Extra 3' })).toHaveFocus();
-    fireEvent.click(document.activeElement!);
-    expect(screen.getByRole('tab', { name: 'Extra 3' })).toHaveAttribute('aria-selected', 'true');
-    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
-    expect(more).toHaveFocus();
-    fireEvent.click(more);
-    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
-    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
-  });
-
-  test('a tab can be dragged to move its section', async () => {
-    await renderJournal();
-    const dataTransfer = { setData: jest.fn(), setDragImage: jest.fn(), effectAllowed: '' };
-    fireEvent.dragStart(screen.getByRole('tab', { name: 'Goals' }), { dataTransfer });
-    expect(dataTransfer.setData).toHaveBeenCalledWith('application/x-journal-section', '3');
-    // The open card is Tasks, so it must not stand in for Goals.
-    expect(dataTransfer.setDragImage).not.toHaveBeenCalled();
-  });
 });
