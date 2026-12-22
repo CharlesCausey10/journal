@@ -572,8 +572,8 @@ mod tests {
         let root = tempdir()?;
         let mut db = open(root.path())?;
         db.execute_batch(
-            "INSERT INTO entries VALUES('mon',1,'2099-01-05','monday','a','a');
-             INSERT INTO entries VALUES('tue',1,'2099-01-06','tuesday','a','a');",
+            "INSERT INTO entries VALUES('mon',1,'2099-01-05','monday','2020-01-05T12:00:00.000Z','2020-01-05T12:00:00.000Z');
+             INSERT INTO entries VALUES('tue',1,'2099-01-06','tuesday','2020-01-06T12:00:00.000Z','2020-01-06T12:00:00.000Z');",
         )?;
         let set = |db: &mut Connection, frequency: &str, anchor: &str| {
             request(
@@ -636,6 +636,34 @@ mod tests {
     }
 
     #[test]
+    fn text_from_1_2_0_stays_current_after_upgrading() -> Result<()> {
+        // 1.2.0 kept a period's text under the period's first day. Entries from
+        // when the panel was still daily have later dates but older text.
+        for (frequency, start) in [
+            ("weekly", "2099-01-05"),
+            ("monthly", "2099-01-01"),
+            ("yearly", "2099-01-01"),
+            ("never", "0001-01-01"),
+        ] {
+            let root = tempdir()?;
+            let mut db = open(root.path())?;
+            db.execute("UPDATE blocks SET reset_frequency=? WHERE id=1", [frequency])?;
+            db.execute("INSERT INTO entries VALUES('old',1,'2099-01-06','old daily text','2020-01-06T12:00:00.000Z','2020-01-06T12:00:00.000Z')", [])?;
+            db.execute("INSERT INTO entries VALUES('current',1,?,'current text','2020-01-07T12:00:00.000Z','2020-01-09T12:00:00.000Z')", [start])?;
+            assert_eq!(shown(&mut db, "2099-01-10", 1)?.as_deref(), Some("current text"), "{frequency}");
+            assert_eq!(shown(&mut db, "2099-01-06", 1)?.as_deref(), Some("old daily text"), "{frequency}");
+            request(
+                &mut db,
+                "entries:save",
+                &json!({"id":"current","blockId":1,"entryDate":"2099-01-10","content":"edited"}),
+            )?;
+            assert_eq!(shown(&mut db, "2099-01-10", 1)?.as_deref(), Some("edited"), "{frequency}");
+            assert_eq!(shown(&mut db, "2099-01-09", 1)?.as_deref(), Some("current text"), "{frequency}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn layout_backups_are_verified_and_pruned() -> Result<()> {
         let root = tempdir()?;
         let db = open(root.path())?;
@@ -652,8 +680,8 @@ mod tests {
         let root = tempdir()?;
         let mut db = open(root.path())?;
         db.execute_batch(
-            "INSERT INTO entries VALUES('mon',1,'2099-01-05','monday','a','a');
-             INSERT INTO entries VALUES('tue',1,'2099-01-06','tuesday','a','a');",
+            "INSERT INTO entries VALUES('mon',1,'2099-01-05','monday','2020-01-05T12:00:00.000Z','2020-01-05T12:00:00.000Z');
+             INSERT INTO entries VALUES('tue',1,'2099-01-06','tuesday','2020-01-06T12:00:00.000Z','2020-01-06T12:00:00.000Z');",
         )?;
         // On Tuesday (with its own text) and on Wednesday (still empty).
         for (day, before) in [("2099-01-06", Some("tuesday")), ("2099-01-07", None)] {

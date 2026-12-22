@@ -110,14 +110,17 @@ fn label(v: &Value) -> Result<&str> {
     Ok(name)
 }
 
-/// The entry a block shows on `date`: its latest entry from the start of the
-/// block's current reset period up to that day. Entries keep the day they were
-/// written, so changing a block's reset frequency never hides or overwrites them.
+/// The entry a block shows on `date`: that day's own entry, or else the most
+/// recently edited one since the start of the block's current reset period.
+/// Entries keep the day they were written, so changing a block's reset frequency
+/// never hides or overwrites them. Journal 1.2.0 and earlier instead kept a
+/// period's text under the period's first day, so the entry with the latest date
+/// can be older text than the one edited last.
 fn current_entry(db: &Connection, block_id: i64, date: &str, frequency: &str) -> Result<Option<Value>> {
     Ok(rows(
         db,
-        &format!("{ENTRY} WHERE block_id=? AND entry_date BETWEEN ? AND ? ORDER BY entry_date DESC,updated_at DESC LIMIT 1"),
-        params![block_id, period(date, frequency)?, date],
+        &format!("{ENTRY} WHERE block_id=? AND entry_date BETWEEN ? AND ? ORDER BY entry_date=? DESC,updated_at DESC,entry_date DESC LIMIT 1"),
+        params![block_id, period(date, frequency)?, date, date],
     )?
     .pop())
 }
