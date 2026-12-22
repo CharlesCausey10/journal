@@ -104,6 +104,22 @@ test('linked sections stay visible today even before they have anything to show'
   expect(screen.getByText('Yesterday')).toBeInTheDocument();
 });
 
+test('the add panel puts the cursor in its title once it is visible', async () => {
+  await renderJournal();
+  // Browsers ignore focus on hidden elements, but JSDOM allows it.
+  const panelVisibility: string[] = [];
+  const focus = HTMLElement.prototype.focus;
+  const spy = jest.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function focused(this: HTMLElement) {
+    const panel = this.closest<HTMLElement>('.add-section-panel');
+    if (panel) panelVisibility.push(panel.style.visibility);
+    focus.call(this);
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Add section' }));
+  expect(within(screen.getByRole('dialog', { name: 'Add a section' })).getByRole('textbox')).toHaveFocus();
+  expect(panelVisibility).toEqual(['visible']);
+  spy.mockRestore();
+});
+
 describe('tab row', () => {
   // JSDOM has no layout, so give the row a width and the tools their real size.
   const layOut = (rowWidth: number) => {

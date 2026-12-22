@@ -1070,11 +1070,18 @@ function AddSectionPanel({
   onClose: (returnFocus: boolean) => void;
 }) {
   const panelRef = useRef<HTMLFormElement>(null);
+  const titleRef = useRef<HTMLInputElement>(null);
   const [label, setLabel] = useState('');
   const [placement, setPlacement] = useState(initialPlacement);
   const [resetFrequency, setResetFrequency] = useState<ResetFrequency>('never');
   const [busy, setBusy] = useState(false);
   useFloatingPanel(panelRef, anchorSelector, onClose);
+
+  // The panel is hidden until useFloatingPanel positions it, and hidden inputs
+  // can't take focus, so autoFocus would be too early.
+  useLayoutEffect(() => {
+    titleRef.current?.focus();
+  }, []);
 
   return (
     <form
@@ -1097,8 +1104,7 @@ function AddSectionPanel({
       <div className="floating-panel-body">
         <label>
           Title
-          {/* eslint-disable-next-line jsx-a11y/no-autofocus */}
-          <input autoFocus value={label} onChange={(event) => setLabel(event.target.value)} maxLength={40} placeholder="e.g. Ideas" required />
+          <input ref={titleRef} value={label} onChange={(event) => setLabel(event.target.value)} maxLength={40} placeholder="e.g. Ideas" required />
         </label>
         <div className="setting-group">
           <span className="setting-label">Location</span>
