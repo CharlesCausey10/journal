@@ -1709,3 +1709,41 @@ html[data-startup-state="loading"] .journal-page {
   margin: 0;
   opacity: 0.8;
 }
+
+/* Removed sections, in Settings */
+.removed-sections ul {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.removed-sections li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.removed-sections li > span {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.removed-sections small {
+  opacity: 0.75;
+}
+
+.removed-sections button {
+  flex: 0 0 auto;
+  padding: 5px 12px;
+  border-radius: 6px;
+}
+
+.removed-sections h3 {
+  margin: 0 0 10px;
+  font-size: 0.9rem;
+}

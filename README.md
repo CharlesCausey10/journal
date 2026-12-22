@@ -22,7 +22,7 @@ Journal stores its personal database in the following locations.
 
 Close Journal before copying the database folder for a backup.
 
-Journal checks older schema versions 1–3 and upgrades them to version 4. It saves verified before/after snapshots under `backups/tauri` and compares existing entries, blocks and settings before committing the migration. When startup fails, the recovery screen lets you retry, locate the data folder, or select a SQLite backup. Restore verifies the selected database and archives the displaced database and its SQLite sidecars under `backups/recovery`.
+Journal checks older schema versions 1–3 and upgrades them to version 4. It saves verified before/after snapshots under `backups/tauri` and compares existing entries, blocks and settings before committing the migration. When startup fails, the recovery screen lets you retry, locate the data folder, or select a SQLite backup. Before removing a section, or changing when it starts fresh or what it shows, Journal saves a verified copy to `backups/layout` and keeps the latest 30. Restore verifies the selected database and archives the displaced database and its SQLite sidecars under `backups/recovery`.
 
 ## Verify
 

@@ -60,6 +60,7 @@ beforeEach(() => {
             .map((item) => item.previousEntryBlockId === id ? { ...item, previousEntryBlockId: null } : item);
           return true;
         }),
+        listRemoved: jest.fn().mockResolvedValue([]),
         restore: jest.fn(async () => blocks),
         move: jest.fn(async () => blocks),
         updateSettings: jest.fn(async (id: number, update: Partial<Block>) => {
@@ -111,13 +112,13 @@ test('double-clicking a title renames it, with undo', async () => {
   fireEvent.change(input, { target: { value: 'Morning pages' } });
   await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }); });
 
-  expect(window.journal.blocks.updateSettings).toHaveBeenCalledWith(1, { label: 'Morning pages' }, '2026-10-22');
+  expect(window.journal.blocks.updateSettings).toHaveBeenCalledWith(1, { label: 'Morning pages' }, '2026-10-22', false);
   expect(screen.getByText('Morning pages')).toBeInTheDocument();
   const notice = screen.getByRole('status');
   expect(notice).toHaveTextContent('Renamed “Notes” to “Morning pages”.');
 
   await act(async () => { fireEvent.click(within(notice).getByRole('button', { name: 'Undo' })); });
-  expect(window.journal.blocks.updateSettings).toHaveBeenLastCalledWith(1, { label: 'Notes' }, '2026-10-22');
+  expect(window.journal.blocks.updateSettings).toHaveBeenLastCalledWith(1, { label: 'Notes' }, '2026-10-22', true);
   expect(screen.getByText('Notes')).toBeInTheDocument();
 });
 
@@ -200,11 +201,11 @@ test('changing when a section starts fresh can be undone', async () => {
   await act(async () => {
     fireEvent.change(within(panel).getByRole('combobox', { name: 'Starts fresh' }), { target: { value: 'weekly' } });
   });
-  expect(window.journal.blocks.updateSettings).toHaveBeenCalledWith(1, { resetFrequency: 'weekly' }, '2026-10-22');
+  expect(window.journal.blocks.updateSettings).toHaveBeenCalledWith(1, { resetFrequency: 'weekly' }, '2026-10-22', false);
   const notice = screen.getByRole('status');
   expect(notice).toHaveTextContent('“Notes” now starts fresh every week.');
   await act(async () => { fireEvent.click(within(notice).getByRole('button', { name: 'Undo' })); });
-  expect(window.journal.blocks.updateSettings).toHaveBeenLastCalledWith(1, { resetFrequency: 'daily' }, '2026-10-22');
+  expect(window.journal.blocks.updateSettings).toHaveBeenLastCalledWith(1, { resetFrequency: 'daily' }, '2026-10-22', true);
 });
 
 test('moving a section from settings can be undone', async () => {
@@ -250,7 +251,7 @@ test('a title typed in section settings is kept when clicking away', async () =>
   await act(async () => { fireEvent.pointerDown(document.body); });
   expect(screen.queryByRole('dialog', { name: 'Notes settings' })).not.toBeInTheDocument();
   expect(window.journal.blocks.updateSettings).toHaveBeenCalledTimes(1);
-  expect(window.journal.blocks.updateSettings).toHaveBeenCalledWith(1, { label: 'Pages' }, '2026-10-22');
+  expect(window.journal.blocks.updateSettings).toHaveBeenCalledWith(1, { label: 'Pages' }, '2026-10-22', false);
 });
 
 test('Enter then blur in the settings title renames once, and Escape drops the edit', async () => {
@@ -298,4 +299,19 @@ test('a section that others show cannot be linked to another section', async () 
   fireEvent.click(screen.getByRole('button', { name: 'Settings for Notes' }));
   const panel = screen.getByRole('dialog', { name: 'Notes settings' });
   expect(within(panel).getByRole('combobox', { name: 'Shows' })).toBeDisabled();
+});
+
+test('Settings brings back a removed section with its saved entries', async () => {
+  const removed = block({ id: 7, label: 'Reading log', placement: 'left', position: 1 });
+  jest.mocked(window.journal.blocks.listRemoved)
+    .mockResolvedValue([{ id: 7, label: 'Reading log', placement: 'left', entryCount: 12 }]);
+  jest.mocked(window.journal.blocks.restore).mockResolvedValue([...blocks, removed]);
+  await renderJournal();
+  fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+  const restore = await screen.findByRole('button', { name: 'Restore Reading log' });
+  expect(screen.getByRole('dialog', { name: 'Settings' })).toHaveTextContent('Left sidebar · 12 saved entries');
+  await act(async () => { fireEvent.click(restore); });
+  expect(window.journal.blocks.restore).toHaveBeenCalledWith(7, 'left', 1, []);
+  expect(screen.queryByRole('button', { name: 'Restore Reading log' })).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Settings for Reading log' })).toBeInTheDocument();
 });
