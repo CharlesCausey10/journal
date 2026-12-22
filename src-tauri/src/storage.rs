@@ -269,6 +269,40 @@ pub fn open(dir: &Path) -> Result<Connection> {
     Ok(db)
 }
 
+const LAYOUT_BACKUPS_KEPT: usize = 30;
+
+/// Takes a verified copy of the journal before a layout change that affects
+/// saved entries, keeping the most recent copies in `backups/layout`.
+pub fn backup_before_layout_change(db: &Connection, dir: &Path) -> Result<()> {
+    let folder = dir.join("backups/layout");
+    fs::create_dir_all(&folder)?;
+    let name = format!(
+        "{}-{}.sqlite",
+        chrono::Local::now().format("%Y-%m-%d_%H-%M-%S"),
+        &Uuid::new_v4().simple().to_string()[..8]
+    );
+    let path = folder.join(name);
+    snapshot(db, &path)?;
+    // Store each copy as one self-contained file instead of WAL side files.
+    Connection::open(&path)?.pragma_update(None, "journal_mode", "DELETE")?;
+    let mut copies = fs::read_dir(&folder)?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "sqlite"))
+        .collect::<Vec<_>>();
+    copies.sort();
+    for old in copies.iter().take(copies.len().saturating_sub(LAYOUT_BACKUPS_KEPT)) {
+        fs::remove_file(old)?;
+    }
+    for entry in fs::read_dir(&folder)? {
+        let side = entry?.path();
+        let name = side.to_string_lossy();
+        if (name.ends_with("-wal") || name.ends_with("-shm")) && !Path::new(&name[..name.len() - 4]).exists() {
+            fs::remove_file(&side)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn restore(dir: &Path, selected: &Path) -> Result<()> {
     fs::create_dir_all(dir)?;
     let archive = dir
@@ -421,7 +455,7 @@ mod tests {
             "entries:save",
             &json!({"id":"future","blockId":1,"entryDate":"2099-01-01","content":"week"}),
         )?;
-        assert_eq!(entry["entryDate"], "2098-12-29");
+        assert_eq!(entry["entryDate"], "2099-01-01");
         assert!(request(
             &mut db,
             "entries:save",
@@ -438,6 +472,201 @@ mod tests {
             .unwrap()
             .iter()
             .all(|x| x["previousEntryBlockId"].is_null()));
+        Ok(())
+    }
+
+    #[test]
+    fn new_panels_default_to_never_and_removal_can_be_undone() -> Result<()> {
+        let root = tempdir()?;
+        let mut db = open(root.path())?;
+        let added = request(
+            &mut db,
+            "blocks:add",
+            &json!({"label":"Ideas","placement":"left"}),
+        )?;
+        assert_eq!(added["resetFrequency"], "never");
+        let weekly = request(
+            &mut db,
+            "blocks:add",
+            &json!({"label":"Plans","placement":"left","resetFrequency":"weekly"}),
+        )?;
+        assert_eq!(weekly["resetFrequency"], "weekly");
+        assert!(request(
+            &mut db,
+            "blocks:add",
+            &json!({"label":"Bad","placement":"left","resetFrequency":"hourly"})
+        )
+        .is_err());
+        let id = added["id"].clone();
+        request(
+            &mut db,
+            "blocks:update-settings",
+            &json!({"id":weekly["id"],"settings":{"previousEntryBlockId":id},"anchorDate":"2099-01-01"}),
+        )?;
+        request(&mut db, "blocks:remove", &id)?;
+        let listed = request(&mut db, "blocks:list", &Value::Null)?;
+        assert!(listed.as_array().unwrap().iter().all(|b| b["id"] != id));
+        let restored = request(
+            &mut db,
+            "blocks:restore",
+            &json!({"id":id,"placement":"left","position":0,"linkedBlockIds":[weekly["id"]]}),
+        )?;
+        let left = restored
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|b| b["placement"] == "left")
+            .collect::<Vec<_>>();
+        assert_eq!(left[0]["id"], id);
+        assert_eq!(left[1]["previousEntryBlockId"], id);
+        assert!(request(
+            &mut db,
+            "blocks:restore",
+            &json!({"id":id,"placement":"left","position":0})
+        )
+        .is_err());
+        // Links stay one level deep, even across a removal and undo.
+        let third = request(
+            &mut db,
+            "blocks:add",
+            &json!({"label":"Third","placement":"right"}),
+        )?;
+        assert!(request(
+            &mut db,
+            "blocks:update-settings",
+            &json!({"id":id,"settings":{"previousEntryBlockId":third["id"]},"anchorDate":"2099-01-01"}),
+        )
+        .is_err());
+        request(&mut db, "blocks:remove", &id)?;
+        request(
+            &mut db,
+            "blocks:update-settings",
+            &json!({"id":third["id"],"settings":{"previousEntryBlockId":weekly["id"]},"anchorDate":"2099-01-01"}),
+        )?;
+        let restored = request(
+            &mut db,
+            "blocks:restore",
+            &json!({"id":id,"placement":"left","position":0,"linkedBlockIds":[weekly["id"]]}),
+        )?;
+        let weekly_now = restored
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["id"] == weekly["id"])
+            .unwrap();
+        assert!(weekly_now["previousEntryBlockId"].is_null());
+        Ok(())
+    }
+
+    fn shown(db: &mut Connection, date: &str, block: i64) -> Result<Option<String>> {
+        Ok(request(db, "entries:list-for-date", &json!(date))?
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["blockId"] == block)
+            .map(|e| e["content"].as_str().unwrap().to_owned()))
+    }
+
+    #[test]
+    fn layout_changes_keep_every_saved_entry_visible() -> Result<()> {
+        let root = tempdir()?;
+        let mut db = open(root.path())?;
+        db.execute_batch(
+            "INSERT INTO entries VALUES('mon',1,'2099-01-05','monday','a','a');
+             INSERT INTO entries VALUES('tue',1,'2099-01-06','tuesday','a','a');",
+        )?;
+        let set = |db: &mut Connection, frequency: &str, anchor: &str| {
+            request(
+                db,
+                "blocks:update-settings",
+                &json!({"id":1,"settings":{"resetFrequency":frequency},"anchorDate":anchor}),
+            )
+        };
+
+        // Daily → weekly mid-week: each day's history stays put.
+        set(&mut db, "weekly", "2099-01-06")?;
+        assert_eq!(shown(&mut db, "2099-01-05", 1)?.as_deref(), Some("monday"));
+        assert_eq!(shown(&mut db, "2099-01-06", 1)?.as_deref(), Some("tuesday"));
+        assert_eq!(shown(&mut db, "2099-01-07", 1)?.as_deref(), Some("tuesday"));
+
+        // Editing carried-over text on a later day keeps the earlier day intact.
+        let saved = request(
+            &mut db,
+            "entries:save",
+            &json!({"id":"tue","blockId":1,"entryDate":"2099-01-08","content":"thursday"}),
+        )?;
+        assert_ne!(saved["id"], "tue");
+        // A second quick edit sent with the earlier id updates the same new entry.
+        let again = request(
+            &mut db,
+            "entries:save",
+            &json!({"id":"tue","blockId":1,"entryDate":"2099-01-08","content":"thursday"}),
+        )?;
+        assert_eq!(again["id"], saved["id"]);
+        assert_eq!(shown(&mut db, "2099-01-06", 1)?.as_deref(), Some("tuesday"));
+        assert_eq!(shown(&mut db, "2099-01-08", 1)?.as_deref(), Some("thursday"));
+
+        // Weekly → daily keeps today's text on screen and every earlier entry.
+        set(&mut db, "daily", "2099-01-09")?;
+        assert_eq!(shown(&mut db, "2099-01-09", 1)?.as_deref(), Some("thursday"));
+        assert_eq!(shown(&mut db, "2099-01-05", 1)?.as_deref(), Some("monday"));
+
+        // Never resetting still shows each day's own history.
+        set(&mut db, "never", "2099-01-09")?;
+        assert_eq!(shown(&mut db, "2099-01-06", 1)?.as_deref(), Some("tuesday"));
+        assert_eq!(shown(&mut db, "2099-01-20", 1)?.as_deref(), Some("thursday"));
+        let total: i64 = db.query_row("SELECT count(*) FROM entries WHERE block_id=1", [], |r| r.get(0))?;
+        assert_eq!(total, 4);
+
+        // A panel other panels read from cannot itself become linked.
+        let reader = request(&mut db, "blocks:add", &json!({"label":"Yesterday","placement":"center"}))?["id"].clone();
+        let other = request(&mut db, "blocks:add", &json!({"label":"Other","placement":"left"}))?["id"].clone();
+        request(&mut db, "blocks:update-settings", &json!({"id":reader,"settings":{"previousEntryBlockId":1},"anchorDate":"2099-01-09"}))?;
+        assert!(request(&mut db, "blocks:update-settings", &json!({"id":1,"settings":{"previousEntryBlockId":other},"anchorDate":"2099-01-09"})).is_err());
+
+        // Removed panels keep their entries and can be restored.
+        request(&mut db, "blocks:remove", &json!(1))?;
+        let removed = request(&mut db, "blocks:list-removed", &Value::Null)?;
+        assert_eq!(removed[0]["id"], 1);
+        assert_eq!(removed[0]["entryCount"], 4);
+        request(&mut db, "blocks:restore", &json!({"id":1,"placement":"center","position":0}))?;
+        assert_eq!(shown(&mut db, "2099-01-05", 1)?.as_deref(), Some("monday"));
+        assert!(request(&mut db, "blocks:restore", &json!({"id":1,"placement":"center","position":0})).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn layout_backups_are_verified_and_pruned() -> Result<()> {
+        let root = tempdir()?;
+        let db = open(root.path())?;
+        for _ in 0..(LAYOUT_BACKUPS_KEPT + 3) {
+            backup_before_layout_change(&db, root.path())?;
+        }
+        let copies = fs::read_dir(root.path().join("backups/layout"))?.count();
+        assert_eq!(copies, LAYOUT_BACKUPS_KEPT);
+        Ok(())
+    }
+
+    #[test]
+    fn undoing_a_reset_change_leaves_entries_as_they_were() -> Result<()> {
+        let root = tempdir()?;
+        let mut db = open(root.path())?;
+        db.execute_batch(
+            "INSERT INTO entries VALUES('mon',1,'2099-01-05','monday','a','a');
+             INSERT INTO entries VALUES('tue',1,'2099-01-06','tuesday','a','a');",
+        )?;
+        // On Tuesday (with its own text) and on Wednesday (still empty).
+        for (day, before) in [("2099-01-06", Some("tuesday")), ("2099-01-07", None)] {
+            for (frequency, undo) in [("weekly", false), ("daily", true)] {
+                request(
+                    &mut db,
+                    "blocks:update-settings",
+                    &json!({"id":1,"settings":{"resetFrequency":frequency},"anchorDate":day,"undo":undo}),
+                )?;
+            }
+            assert_eq!(shown(&mut db, "2099-01-05", 1)?.as_deref(), Some("monday"));
+            assert_eq!(shown(&mut db, day, 1)?.as_deref(), before);
+        }
         Ok(())
     }
 

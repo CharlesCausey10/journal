@@ -5,6 +5,7 @@ import type {
   Entry,
   FontFamily,
   LayoutSettings,
+  RemovedBlock,
   ResetFrequency,
   SaveEntryInput,
 } from '../shared/journal';
@@ -43,12 +44,14 @@ function request<T>(action: string, input: unknown = null): Promise<T> {
   const result = queue.then(() =>
     window.__TAURI__.core.invoke<T>('journal_request', { action, input }),
   );
-  const id =
-    action === 'entries:save' ? (input as SaveEntryInput).id : undefined;
+  // Keyed by section and day: text carried over from an earlier day gets a new
+  // entry id once saved, and a stale retry must not replace newer text.
+  const { blockId, entryDate } = (input ?? {}) as Partial<SaveEntryInput>;
+  const key = action === 'entries:save' ? `${blockId}:${entryDate}` : undefined;
   queue = result.then(
-    () => id && unsavedEntries.delete(id),
+    () => key && unsavedEntries.delete(key),
     () => {
-      if (id) unsavedEntries.set(id, input);
+      if (key) unsavedEntries.set(key, input);
     },
   );
   return result;
@@ -76,8 +79,30 @@ export const journal = {
     list(): Promise<Block[]> {
       return request('blocks:list');
     },
-    add(label: string, placement: BlockPlacement): Promise<Block> {
-      return request('blocks:add', { label, placement });
+    add(
+      label: string,
+      placement: BlockPlacement,
+      resetFrequency: ResetFrequency = 'never',
+    ): Promise<Block> {
+      return request('blocks:add', { label, placement, resetFrequency });
+    },
+    listRemoved(): Promise<RemovedBlock[]> {
+      return request('blocks:list-removed');
+    },
+    // Undo a removal, returning the panel to its place and relinking panels
+    // that showed its previous entries.
+    restore(
+      id: number,
+      placement: BlockPlacement,
+      position: number,
+      linkedBlockIds: number[],
+    ): Promise<Block[]> {
+      return request('blocks:restore', {
+        id,
+        placement,
+        position,
+        linkedBlockIds,
+      });
     },
     remove(id: number): Promise<boolean> {
       return request('blocks:remove', id);
@@ -99,11 +124,13 @@ export const journal = {
         previousEntryBlockId?: number | null;
       },
       anchorDate: string,
+      undo = false,
     ): Promise<Block> {
       return request('blocks:update-settings', {
         id,
         settings,
         anchorDate,
+        undo,
       });
     },
   },

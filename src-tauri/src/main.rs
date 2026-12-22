@@ -76,7 +76,16 @@ async fn journal_request(
         if db.is_none() {
             *db = Some(storage::open(&store.directory)?);
         }
-        journal::request(db.as_mut().unwrap(), &action, &input)
+        let db = db.as_mut().unwrap();
+        let changes_entries = action == "blocks:remove"
+            || (action == "blocks:update-settings"
+                && ["resetFrequency", "previousEntryBlockId"]
+                    .iter()
+                    .any(|field| input["settings"].get(field).is_some()));
+        if changes_entries {
+            storage::backup_before_layout_change(db, &store.directory)?;
+        }
+        journal::request(db, &action, &input)
     })
     .await
     .map_err(|e| e.to_string())?
