@@ -241,3 +241,61 @@ test('failed changes report an error', async () => {
   expect(screen.getByRole('alert')).toHaveTextContent('Could not save this section setting.');
   expect(screen.getByText('Notes')).toBeInTheDocument();
 });
+
+test('a title typed in section settings is kept when clicking away', async () => {
+  await renderJournal();
+  fireEvent.click(screen.getByRole('button', { name: 'Settings for Notes' }));
+  const panel = screen.getByRole('dialog', { name: 'Notes settings' });
+  fireEvent.change(within(panel).getByRole('textbox', { name: 'Title' }), { target: { value: 'Pages' } });
+  await act(async () => { fireEvent.pointerDown(document.body); });
+  expect(screen.queryByRole('dialog', { name: 'Notes settings' })).not.toBeInTheDocument();
+  expect(window.journal.blocks.updateSettings).toHaveBeenCalledTimes(1);
+  expect(window.journal.blocks.updateSettings).toHaveBeenCalledWith(1, { label: 'Pages' }, '2026-10-22');
+});
+
+test('Enter then blur in the settings title renames once, and Escape drops the edit', async () => {
+  await renderJournal();
+  fireEvent.click(screen.getByRole('button', { name: 'Settings for Notes' }));
+  let title = within(screen.getByRole('dialog', { name: 'Notes settings' })).getByRole('textbox', { name: 'Title' });
+  fireEvent.change(title, { target: { value: 'Pages' } });
+  await act(async () => { fireEvent.keyDown(title, { key: 'Enter' }); });
+  await act(async () => { fireEvent.blur(title); });
+  expect(window.journal.blocks.updateSettings).toHaveBeenCalledTimes(1);
+
+  title = within(screen.getByRole('dialog', { name: 'Pages settings' })).getByRole('textbox', { name: 'Title' });
+  fireEvent.change(title, { target: { value: 'Discard me' } });
+  await act(async () => { fireEvent.keyDown(title, { key: 'Escape' }); });
+  expect(screen.queryByRole('dialog', { name: 'Pages settings' })).not.toBeInTheDocument();
+  expect(window.journal.blocks.updateSettings).toHaveBeenCalledTimes(1);
+});
+
+test('F2 inside a section starts renaming it', async () => {
+  await renderJournal();
+  const card = document.querySelector('[data-section-card="1"] .block-field') as HTMLElement;
+  fireEvent.keyDown(card, { key: 'F2' });
+  expect(screen.getByRole('textbox', { name: 'Rename Notes' })).toHaveFocus();
+});
+
+test('a toast that was hovered before Undo does not stop later toasts from closing', async () => {
+  await renderJournal();
+  const rename = async (from: string, to: string) => {
+    fireEvent.doubleClick(screen.getByText(from));
+    const input = screen.getByRole('textbox', { name: `Rename ${from}` });
+    fireEvent.change(input, { target: { value: to } });
+    await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }); });
+  };
+  await rename('Notes', 'Pages');
+  const notice = screen.getByRole('status');
+  fireEvent.pointerEnter(notice);
+  await act(async () => { fireEvent.click(within(notice).getByRole('button', { name: 'Undo' })); });
+  await rename('Notes', 'Pages again');
+  await act(async () => { jest.advanceTimersByTime(8100); });
+  expect(screen.queryByRole('status')).not.toBeInTheDocument();
+});
+
+test('a section that others show cannot be linked to another section', async () => {
+  await renderJournal();
+  fireEvent.click(screen.getByRole('button', { name: 'Settings for Notes' }));
+  const panel = screen.getByRole('dialog', { name: 'Notes settings' });
+  expect(within(panel).getByRole('combobox', { name: 'Shows' })).toBeDisabled();
+});

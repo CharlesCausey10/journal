@@ -491,6 +491,36 @@ mod tests {
             &json!({"id":id,"placement":"left","position":0})
         )
         .is_err());
+        // Links stay one level deep, even across a removal and undo.
+        let third = request(
+            &mut db,
+            "blocks:add",
+            &json!({"label":"Third","placement":"right"}),
+        )?;
+        assert!(request(
+            &mut db,
+            "blocks:update-settings",
+            &json!({"id":id,"settings":{"previousEntryBlockId":third["id"]},"anchorDate":"2099-01-01"}),
+        )
+        .is_err());
+        request(&mut db, "blocks:remove", &id)?;
+        request(
+            &mut db,
+            "blocks:update-settings",
+            &json!({"id":third["id"],"settings":{"previousEntryBlockId":weekly["id"]},"anchorDate":"2099-01-01"}),
+        )?;
+        let restored = request(
+            &mut db,
+            "blocks:restore",
+            &json!({"id":id,"placement":"left","position":0,"linkedBlockIds":[weekly["id"]]}),
+        )?;
+        let weekly_now = restored
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["id"] == weekly["id"])
+            .unwrap();
+        assert!(weekly_now["previousEntryBlockId"].is_null());
         Ok(())
     }
 

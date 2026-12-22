@@ -189,6 +189,18 @@ fn settings(db: &Connection, input: &Value) -> Result<Value> {
             src != id && block(db, src)?["previousEntryBlockId"].is_null(),
             "Invalid linked panel"
         );
+        // Links are one level deep: a panel others show can't show another.
+        let shown_by: i64 = db.query_row(
+            "SELECT count(*) FROM blocks WHERE previous_entry_block_id=? AND is_active=1",
+            [id],
+            |r| r.get(0),
+        )?;
+        // Only checked when the link changes, so older journals with a chain
+        // can still rename or resize those panels.
+        ensure!(
+            shown_by == 0 || previous["previousEntryBlockId"] == next["previousEntryBlockId"],
+            "Invalid linked panel"
+        );
     }
     let template = string(&next["templateContent"])?;
     ensure!(
@@ -259,8 +271,9 @@ fn restore_panel(db: &Connection, input: &Value) -> Result<Value> {
             for linked_id in linked {
                 let linked_id = integer(linked_id)?;
                 ensure!(linked_id != id, "Invalid linked panel");
+                // Skip panels that became a source while this one was removed.
                 db.execute(
-                    "UPDATE blocks SET previous_entry_block_id=? WHERE id=? AND is_active=1 AND previous_entry_block_id IS NULL",
+                    "UPDATE blocks SET previous_entry_block_id=?1 WHERE id=?2 AND is_active=1 AND previous_entry_block_id IS NULL AND NOT EXISTS (SELECT 1 FROM blocks WHERE previous_entry_block_id=?2 AND is_active=1)",
                     params![id, linked_id],
                 )?;
             }

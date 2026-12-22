@@ -99,6 +99,19 @@ const orientationLabels: Record<CenterOrientation, string> = {
 const UNDO_TIMEOUT_MS = 8000;
 const LAYOUT_TIP_KEY = 'journal-inline-layout-tip-seen';
 
+// "journal-flush" asks every editor to save now. Listeners add their save
+// promises to the event's detail (when there is one) so callers can wait.
+type FlushEvent = Event & { detail?: Promise<unknown>[] };
+function trackFlush(event: Event, saving: Promise<unknown> | undefined) {
+  const { detail } = event as FlushEvent;
+  if (saving && Array.isArray(detail)) detail.push(saving);
+}
+async function flushAndWait() {
+  const pending: Promise<unknown>[] = [];
+  window.dispatchEvent(new CustomEvent('journal-flush', { detail: pending }));
+  await Promise.allSettled(pending);
+}
+
 function today() {
   const now = new Date();
   const offset = now.getTimezoneOffset() * 60_000;
@@ -169,19 +182,19 @@ function BlockEditor({
   const pendingContent = useRef<string | null>(null);
   const saveTimer = useRef<number | null>(null);
 
-  const saveContent = useCallback((contentToSave: string) => {
+  const saveContent = useCallback((contentToSave: string): Promise<unknown> | undefined => {
     if (
       !entryId.current &&
       !contentToSave.trim() &&
       !block.templateContent.trim()
-    ) return;
+    ) return undefined;
 
     if (mounted.current) {
       setSaving(true);
       setSaveError(false);
     }
     entryId.current ??= crypto.randomUUID();
-    void window.journal.entries
+    return window.journal.entries
       .save({
         ...(entryId.current ? { id: entryId.current } : {}),
         blockId: block.id,
@@ -205,13 +218,20 @@ function BlockEditor({
     saveContentRef.current = saveContent;
   }, [saveContent]);
 
+  // Save only when the text itself changes. A new starting text arriving from
+  // section settings must not save the old one as today's entry.
+  const templateRef = useRef(block.templateContent);
+  useEffect(() => {
+    templateRef.current = block.templateContent;
+  }, [block.templateContent]);
+
   useEffect(() => {
     if (readOnly) return undefined;
     if (skipInitialSave.current) {
       skipInitialSave.current = false;
       return undefined;
     }
-    if (!entryId.current && !content.trim() && !block.templateContent.trim()) {
+    if (!entryId.current && !content.trim() && !templateRef.current.trim()) {
       pendingContent.current = null;
       return undefined;
     }
@@ -228,16 +248,17 @@ function BlockEditor({
       window.clearTimeout(timeout);
       if (saveTimer.current === timeout) saveTimer.current = null;
     };
-  }, [block.id, block.templateContent, content, entryDate, readOnly]);
+  }, [content, readOnly]);
 
   useEffect(() => {
-    const flush = () => {
+    const flush = (event?: Event) => {
       if (pendingContent.current === null) return;
       if (saveTimer.current !== null) window.clearTimeout(saveTimer.current);
       saveTimer.current = null;
       const value = pendingContent.current;
       pendingContent.current = null;
-      saveContentRef.current(value);
+      const pendingSave = saveContentRef.current(value);
+      if (event) trackFlush(event, pendingSave);
     };
     mounted.current = true;
     window.addEventListener('journal-flush', flush);
@@ -249,7 +270,7 @@ function BlockEditor({
   }, []);
 
   return (
-    <div className={`block-field placement-${block.placement}`}>
+    <div className={`block-field placement-${block.placement}`} data-editor-block={block.id}>
       {heading && (
         <div className="block-label section-heading">
           {heading}
@@ -601,22 +622,57 @@ function SectionSettings({
   const fontTimer = useRef<number | null>(null);
   useFloatingPanel(panelRef, `[data-settings-anchor="${block.id}"]`, onClose);
 
+  // The last title sent, so Enter followed by a blur renames only once.
+  const committedTitle = useRef(block.label);
+  // What is in the Title field now. Refs to elements are gone by the time the
+  // panel's unmount cleanup runs, so the text is tracked here.
+  const draftTitle = useRef<string | null>(null);
+  const pendingFontSize = useRef<number | null>(null);
+  const latest = useRef({ onRename, onChangeFontSize });
+  useEffect(() => {
+    latest.current = { onRename, onChangeFontSize };
+  }, [onRename, onChangeFontSize]);
+
   useEffect(() => {
     (focus === 'location' ? locationRef.current : titleRef.current)?.focus();
   }, [focus]);
-  useEffect(() => () => {
-    if (fontTimer.current !== null) window.clearTimeout(fontTimer.current);
-  }, []);
+
+  // Follow renames made elsewhere (inline, or undo) unless the field is in use.
+  useEffect(() => {
+    committedTitle.current = block.label;
+    const input = titleRef.current;
+    if (input && document.activeElement !== input) {
+      input.value = block.label;
+      draftTitle.current = null;
+    }
+  }, [block.label]);
 
   const commitTitle = (value: string) => {
     const clean = value.trim();
     if (!clean) {
-      if (titleRef.current) titleRef.current.value = block.label;
+      if (titleRef.current) titleRef.current.value = committedTitle.current;
       return;
     }
-    if (clean !== block.label) onRename(clean);
+    if (clean === committedTitle.current) return;
+    committedTitle.current = clean;
+    latest.current.onRename(clean);
   };
+  const commitTitleRef = useRef(commitTitle);
+  useEffect(() => {
+    commitTitleRef.current = commitTitle;
+  });
 
+  // Closing the panel (Escape aside, which is handled the same way) must not
+  // lose a title being typed or the last slider position.
+  useEffect(() => () => {
+    if (fontTimer.current !== null) window.clearTimeout(fontTimer.current);
+    if (pendingFontSize.current !== null) latest.current.onChangeFontSize(pendingFontSize.current);
+    if (draftTitle.current !== null) commitTitleRef.current(draftTitle.current);
+  }, []);
+
+  // A section that others show entries from can't itself show another one,
+  // and only sections that aren't linked can be shown.
+  const isSource = blocks.some((other) => other.previousEntryBlockId === block.id);
   const sources = blocks.filter(
     (source) => source.id !== block.id && source.previousEntryBlockId === null,
   );
@@ -640,15 +696,19 @@ function SectionSettings({
         <label>
           Title
           <input
-            key={block.label}
             ref={titleRef}
             defaultValue={block.label}
             maxLength={40}
+            onChange={(event) => { draftTitle.current = event.target.value; }}
             onBlur={(event) => commitTitle(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === 'Enter') {
                 event.preventDefault();
                 commitTitle(event.currentTarget.value);
+              } else if (event.key === 'Escape') {
+                // Escape still closes the panel, but drops the unsaved title.
+                event.currentTarget.value = committedTitle.current;
+                draftTitle.current = null;
               }
             }}
           />
@@ -679,6 +739,7 @@ function SectionSettings({
           Shows
           <select
             value={block.previousEntryBlockId ?? ''}
+            disabled={isSource && block.previousEntryBlockId === null}
             onChange={(event) => onChangeLink(event.target.value ? Number(event.target.value) : null)}
           >
             <option value="">Its own text (editable)</option>
@@ -689,6 +750,11 @@ function SectionSettings({
             ))}
           </select>
         </label>
+        {isSource && block.previousEntryBlockId === null && (
+          <p className="setting-help">
+            Other sections show this one’s entries, so it keeps its own text.
+          </p>
+        )}
         {block.previousEntryBlockId === null ? (
           <>
             <label>
@@ -729,8 +795,10 @@ function SectionSettings({
               const size = Number(event.target.value);
               setFontSize(size);
               if (fontTimer.current !== null) window.clearTimeout(fontTimer.current);
+              pendingFontSize.current = size;
               fontTimer.current = window.setTimeout(() => {
                 fontTimer.current = null;
+                pendingFontSize.current = null;
                 onChangeFontSize(size);
               }, 150);
             }}
@@ -840,10 +908,12 @@ function DropMap({
   blocks,
   draggingId,
   onDrop,
+  onCancel,
 }: {
   blocks: Block[];
   draggingId: number;
   onDrop: (placement: BlockPlacement, position: number) => void;
+  onCancel: () => void;
 }) {
   const [hover, setHover] = useState<string | null>(null);
   const readId = (event: ReactDragEvent) =>
@@ -883,17 +953,19 @@ function DropMap({
                   <div
                     key={block.id}
                     className={`drop-chip${block.id === draggingId ? ' is-dragging' : ''}${hover === key ? ' is-over' : ''}`}
-                    onDragOver={block.id === draggingId ? undefined : (event) => {
+                    onDragOver={(event) => {
                       if (!readId(event)) return;
                       event.preventDefault();
                       event.stopPropagation();
-                      event.dataTransfer.dropEffect = 'move';
-                      setHover(key);
+                      // Letting go over the section's own chip leaves it where it is.
+                      event.dataTransfer.dropEffect = block.id === draggingId ? 'none' : 'move';
+                      setHover(block.id === draggingId ? null : key);
                     }}
-                    onDrop={block.id === draggingId ? undefined : (event) => {
+                    onDrop={(event) => {
                       event.preventDefault();
                       event.stopPropagation();
-                      onDrop(placement, position);
+                      if (block.id === draggingId) onCancel();
+                      else onDrop(placement, position);
                     }}
                   >
                     {block.label}
@@ -968,6 +1040,11 @@ function Home() {
     () => new Map(),
   );
   const [entriesRevision, setEntriesRevision] = useState(0);
+  const [blockRevisions, setBlockRevisions] = useState<Record<number, number>>({});
+  const entriesRef = useRef(entriesByBlock);
+  useEffect(() => {
+    entriesRef.current = entriesByBlock;
+  }, [entriesByBlock]);
   const [settings, setSettings] = useState<LayoutSettings>({
     centerOrientation: 'vertical',
     ...defaultPanelSizes,
@@ -1092,6 +1169,23 @@ function Home() {
     return () => { window.removeEventListener('journal-flush', flush); flush(); };
   }, []);
 
+  // F2 anywhere inside a section (for example while writing in it) renames it.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'F2' || event.defaultPrevented) return;
+      const target = event.target as Element | null;
+      if (target instanceof HTMLInputElement) return;
+      const card = target?.closest?.('[data-section-card]');
+      const id = Number(card?.getAttribute('data-section-card'));
+      if (!id) return;
+      event.preventDefault();
+      setSettingsFor(null);
+      setRenamingBlockId(id);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, []);
+
   useEffect(() => () => {
     if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current);
     if (flashTimer.current !== null) window.clearTimeout(flashTimer.current);
@@ -1154,6 +1248,7 @@ function Home() {
   }, []);
 
   const showNotice = useCallback((next: Omit<Notice, 'id'>) => {
+    noticeHovered.current = false;
     setNotice({ ...next, id: Date.now() + Math.random() });
     if (next.kind === 'error') {
       if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current);
@@ -1344,12 +1439,36 @@ function Home() {
     if (block.placement !== 'center') setSelectedBlock(block.placement, block.id);
   };
 
-  const refreshEntries = async () => {
+  // Reloads today's entries after a setting change. Only editors whose text
+  // actually changed are reloaded, and never the one being typed in, so
+  // changing one section does not disturb writing in another.
+  const refreshEntries = async (alsoReload: number[] = []) => {
+    // Save unsaved typing first, so nothing older than the screen comes back.
+    await flushAndWait();
     const requestedDate = entryDateRef.current;
     const entries = await window.journal.entries.listForDate(requestedDate);
     if (entryDateRef.current !== requestedDate) return;
-    setEntriesByBlock(new Map(entries.map((entry) => [entry.blockId, entry])));
-    setEntriesRevision((revision) => revision + 1);
+    const next = new Map(entries.map((entry) => [entry.blockId, entry]));
+    const previous = entriesRef.current;
+    const changed = new Set(alsoReload.filter((id) => !next.has(id)));
+    new Set([...previous.keys(), ...next.keys()]).forEach((id) => {
+      const before = previous.get(id);
+      const after = next.get(id);
+      if (before?.id !== after?.id || before?.content !== after?.content) changed.add(id);
+    });
+    const active = document.activeElement;
+    changed.forEach((id) => {
+      const card = document.querySelector(`[data-editor-block="${id}"]`);
+      if (card && active && card.contains(active)) changed.delete(id);
+    });
+    setEntriesByBlock(next);
+    if (changed.size > 0) {
+      setBlockRevisions((current) => {
+        const updated = { ...current };
+        changed.forEach((id) => { updated[id] = (updated[id] ?? 0) + 1; });
+        return updated;
+      });
+    }
   };
 
   const applyBlockList = (updatedBlocks: Block[], focusId?: number) => {
@@ -1384,6 +1503,15 @@ function Home() {
       selectBlock(block);
       setAddPanel(null);
       flashSection(block.id);
+      if (entryDateRef.current < todayDate) {
+        // Past days hide empty sections, so show today, where the new one is.
+        setEntryDate(todayDate);
+      } else {
+        // Put the caret in the new section, ready to write.
+        window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
+          (document.querySelector(`[data-editor-block="${block.id}"] [contenteditable="true"]`) as HTMLElement | null)?.focus();
+        }));
+      }
       showUndo(`Added “${block.label}” to ${sectionTitles[placement].toLowerCase()}.`, () => removeSection(block, false));
       return true;
     } catch {
@@ -1448,7 +1576,8 @@ function Home() {
         update.previousEntryBlockId !== undefined ||
         update.templateContent !== undefined
       ) {
-        await refreshEntries();
+        // A new starting text shows straight away in a section with no entry.
+        await refreshEntries(update.templateContent !== undefined ? [blockId] : []);
       }
       return true;
     } catch {
@@ -1712,6 +1841,8 @@ function Home() {
                     onKeyDown={(event) => {
                       if (event.key === 'F2') {
                         event.preventDefault();
+                        event.stopPropagation();
+                        setSelectedBlock(placement, block.id);
                         setRenamingBlockId(block.id);
                       }
                     }}
@@ -1735,7 +1866,7 @@ function Home() {
           ) : null
         ) : active ? (
           <BlockEditor
-            key={`${active.id}-${entryDate}-${entriesRevision}-${active.previousEntryBlockId ?? 'normal'}`}
+            key={`${active.id}-${entryDate}-${entriesRevision}-${blockRevisions[active.id] ?? 0}-${active.previousEntryBlockId ?? 'normal'}`}
             block={active}
             entry={activeEntry}
             entryDate={entryDate}
@@ -1789,7 +1920,7 @@ function Home() {
                 <div
                   className={`center-pane-wrap section-card${sectionClass(block)}`}
                   data-section-card={block.id}
-                  key={`${block.id}-${entryDate}-${entriesRevision}-${block.previousEntryBlockId ?? 'normal'}`}
+                  key={`${block.id}-${entryDate}-${entriesRevision}-${blockRevisions[block.id] ?? 0}-${block.previousEntryBlockId ?? 'normal'}`}
                   style={{ flexGrow: settings.centerSizes[block.id] ?? 1, flexShrink: 1, flexBasis: 0 }}
                 >
                   {isReadOnlyDate ? (
@@ -1855,6 +1986,7 @@ function Home() {
                 setDraggingBlockId(null);
                 if (block) void moveSection(block, placement, position);
               }}
+              onCancel={() => setDraggingBlockId(null)}
             />
           )}
           {activeDialog && (
@@ -1892,7 +2024,7 @@ function Home() {
                     Move checked items to the bottom of the checklist
                   </label>
                   <p className="dialog-help settings-layout-help">
-                    To change a section, hover over it and use its gear. Double-click a title to rename it, or drag the dotted handle to move it.
+                    To change a section, hover over it and use its gear. Double-click a title (or press F2 inside the section) to rename it, and drag the dotted handle to move it.
                   </p>
                   {settingsError && <p className="dialog-error" role="alert">{settingsError}</p>}
 
@@ -1962,6 +2094,7 @@ function Home() {
                 className="notice-undo"
                 onClick={() => {
                   const { undo } = notice;
+                  noticeHovered.current = false;
                   setNotice(null);
                   void undo?.().catch(() => showError('Could not undo that change.'));
                 }}
@@ -1969,7 +2102,7 @@ function Home() {
                 Undo
               </button>
             )}
-            <button type="button" className="notice-close" aria-label="Dismiss" onClick={() => setNotice(null)}>×</button>
+            <button type="button" className="notice-close" aria-label="Dismiss" onClick={() => { noticeHovered.current = false; setNotice(null); }}>×</button>
           </div>
         )}
         <div className="center-toolbar bottom-toolbar">
