@@ -16,7 +16,7 @@ A daily journal for your desktop that you arrange yourself. Put notes, tasks and
 - **Your look.** Choose from six color schemes, two of them dark, and six fonts. Text size is set per section.
 - **Local and automatic.** Entries save as you type to a SQLite file on your computer. There is no account, and writing works offline.
 
-Hover over a section and select its gear to change it. Layout changes such as moving, renaming or removing a section can be undone, and removing a section keeps its saved entries.
+Hover over a section and select its gear to change it. Layout changes such as moving, renaming or removing a section can be undone. A removed section keeps its saved entries, and you can restore it later from Settings.
 
 | Section settings | Midnight blue color scheme |
 | --- | --- |
