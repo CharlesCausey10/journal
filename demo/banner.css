@@ -1,0 +1,41 @@
+/* Room for the banner above the app, which otherwise fills the window. */
+body {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.demo-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+  padding: 7px 16px;
+  color: #f3efe4;
+  background: #2f3b33;
+  font: 14px/1.4 system-ui, sans-serif;
+}
+
+.demo-banner p {
+  flex: 1 1 320px;
+  margin: 0;
+}
+
+.demo-banner :is(button, a) {
+  padding: 3px 0;
+  border: 0;
+  color: inherit;
+  background: none;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.demo-banner :is(button, a):hover {
+  text-decoration-thickness: 2px;
+}
+
+.demo-banner :is(button, a):focus-visible {
+  outline: 2px solid currentcolor;
+  outline-offset: 3px;
+}

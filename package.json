@@ -11,6 +11,9 @@
         "start": "node scripts/desktop.cjs dev --config src-tauri/dev.conf.json",
         "dev:web": "vite --config vite.config.mts",
         "build:web": "vite build --config vite.config.mts",
+        "demo": "node scripts/demo.cjs dev",
+        "demo:build": "node scripts/demo.cjs build",
+        "demo:smoke": "node scripts/smoke-demo.cjs",
         "build": "node scripts/desktop.cjs build --no-bundle",
         "package": "node scripts/desktop.cjs build",
         "test": "jest",
@@ -58,6 +61,7 @@
         "react-router-dom": "^7.18.4"
     },
     "devDependencies": {
+        "@bjorn3/browser_wasi_shim": "0.4.2",
         "@eslint/compat": "^2.1.1",
         "@eslint/js": "^10.0.1",
         "@swc/core": "^1.16.2",

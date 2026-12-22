@@ -32,6 +32,7 @@
   "include": [
     "src/renderer",
     "src/shared",
+    "demo/*.ts",
     "src/__tests__/App.test.tsx",
     "src/__tests__/journal-tabs.test.tsx",
     "src/__tests__/checklist-order.test.ts",

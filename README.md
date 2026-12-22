@@ -57,6 +57,10 @@ npm start
 
 Development uses a separate journal. Run `npm run build` to build the full application executable or `npm run package` to build installers for the current operating system. By default, Cargo writes the executable under `src-tauri/target/release` and installers under its `bundle` directory. Windows uses WebView2. The installer downloads its bootstrapper if required.
 
+## Browser demo
+
+The demo runs this same source in a browser, with the Rust database code compiled to WebAssembly. See [demo/README.md](demo/README.md) for how it works and how to publish it.
+
 ## Local data and recovery
 
 Journal stores its personal database in the following locations.
