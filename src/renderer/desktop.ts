@@ -76,8 +76,27 @@ export const journal = {
     list(): Promise<Block[]> {
       return request('blocks:list');
     },
-    add(label: string, placement: BlockPlacement): Promise<Block> {
-      return request('blocks:add', { label, placement });
+    add(
+      label: string,
+      placement: BlockPlacement,
+      resetFrequency: ResetFrequency = 'never',
+    ): Promise<Block> {
+      return request('blocks:add', { label, placement, resetFrequency });
+    },
+    // Undo a removal, returning the panel to its place and relinking panels
+    // that showed its previous entries.
+    restore(
+      id: number,
+      placement: BlockPlacement,
+      position: number,
+      linkedBlockIds: number[],
+    ): Promise<Block[]> {
+      return request('blocks:restore', {
+        id,
+        placement,
+        position,
+        linkedBlockIds,
+      });
     },
     remove(id: number): Promise<boolean> {
       return request('blocks:remove', id);

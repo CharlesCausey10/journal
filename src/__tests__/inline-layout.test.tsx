@@ -1,0 +1,243 @@
+import '@testing-library/jest-dom';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import type { Block, LayoutSettings } from '../shared/journal';
+import App from '../renderer/App';
+
+jest.mock('../renderer/dailyQuotes', () => ({
+  quoteForDate: jest.fn().mockResolvedValue({ text: 'Quote', author: 'Author' }),
+}));
+
+jest.mock('../renderer/MarkdownEditor.js', () => ({
+  __esModule: true,
+  default: () => null,
+}), { virtual: true });
+
+const layoutSettings: LayoutSettings = {
+  centerOrientation: 'vertical',
+  headerSizePx: 48,
+  footerSizePx: 36,
+  leftSizePx: 180,
+  rightSizePx: 180,
+  centerSizes: {},
+  fontFamily: 'handlee',
+  colorScheme: 'paper',
+  moveCheckedToBottom: false,
+};
+
+const block = (overrides: Partial<Block> & Pick<Block, 'id' | 'label' | 'placement' | 'position'>): Block => ({
+  fontSizePx: 18,
+  resetFrequency: 'daily',
+  templateContent: '',
+  previousEntryBlockId: null,
+  ...overrides,
+});
+
+let blocks: Block[];
+
+beforeEach(() => {
+  jest.useFakeTimers({ now: new Date(2026, 9, 22, 12) });
+  try { localStorage.setItem('journal-inline-layout-tip-seen', '1'); } catch { /* ignore */ }
+  blocks = [
+    block({ id: 1, label: 'Notes', placement: 'center', position: 0 }),
+    block({ id: 2, label: 'Tasks', placement: 'right', position: 0 }),
+    block({ id: 3, label: 'Goals', placement: 'right', position: 1, resetFrequency: 'never' }),
+    block({ id: 4, label: 'Yesterday', placement: 'left', position: 0, previousEntryBlockId: 1 }),
+  ];
+  Object.defineProperty(window, 'ResizeObserver', {
+    configurable: true,
+    value: jest.fn(() => ({ observe() {}, disconnect() {} })),
+  });
+  Object.defineProperty(window, 'journal', {
+    configurable: true,
+    value: {
+      blocks: {
+        list: jest.fn(async () => blocks),
+        add: jest.fn(async (label: string, placement: Block['placement'], resetFrequency: Block['resetFrequency']) =>
+          block({ id: 9, label, placement, position: 5, resetFrequency })),
+        remove: jest.fn(async (id: number) => {
+          blocks = blocks
+            .filter((item) => item.id !== id)
+            .map((item) => item.previousEntryBlockId === id ? { ...item, previousEntryBlockId: null } : item);
+          return true;
+        }),
+        restore: jest.fn(async () => blocks),
+        move: jest.fn(async () => blocks),
+        updateSettings: jest.fn(async (id: number, update: Partial<Block>) => {
+          blocks = blocks.map((item) => item.id === id ? { ...item, ...update } : item);
+          return blocks.find((item) => item.id === id);
+        }),
+      },
+      entries: {
+        listForDate: jest.fn().mockResolvedValue([]),
+        save: jest.fn(async (entry) => ({ ...entry, id: 'saved' })),
+      },
+      layout: {
+        get: jest.fn().mockResolvedValue(layoutSettings),
+        setCenterOrientation: jest.fn().mockResolvedValue(undefined),
+      },
+      settings: {},
+    },
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  jest.useRealTimers();
+});
+
+async function renderJournal() {
+  render(<App />);
+  await screen.findByText('Notes');
+}
+
+test('layout editing lives in the main view, without a separate mode', async () => {
+  await renderJournal();
+  expect(screen.queryByRole('button', { name: 'Edit Layout' })).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Add section' })).toBeInTheDocument();
+  for (const label of ['Notes', 'Tasks', 'Yesterday']) {
+    expect(screen.getByRole('button', { name: `Settings for ${label}` })).toBeInTheDocument();
+  }
+});
+
+test('linked sections stay visible today even before they have anything to show', async () => {
+  await renderJournal();
+  expect(screen.getByText('Yesterday')).toBeInTheDocument();
+});
+
+test('double-clicking a title renames it, with undo', async () => {
+  await renderJournal();
+  fireEvent.doubleClick(screen.getByText('Notes'));
+  const input = screen.getByRole('textbox', { name: 'Rename Notes' });
+  fireEvent.change(input, { target: { value: 'Morning pages' } });
+  await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }); });
+
+  expect(window.journal.blocks.updateSettings).toHaveBeenCalledWith(1, { label: 'Morning pages' }, '2026-10-22');
+  expect(screen.getByText('Morning pages')).toBeInTheDocument();
+  const notice = screen.getByRole('status');
+  expect(notice).toHaveTextContent('Renamed “Notes” to “Morning pages”.');
+
+  await act(async () => { fireEvent.click(within(notice).getByRole('button', { name: 'Undo' })); });
+  expect(window.journal.blocks.updateSettings).toHaveBeenLastCalledWith(1, { label: 'Notes' }, '2026-10-22');
+  expect(screen.getByText('Notes')).toBeInTheDocument();
+});
+
+test('Escape cancels a rename and empty titles are ignored', async () => {
+  await renderJournal();
+  fireEvent.doubleClick(screen.getByText('Notes'));
+  let input = screen.getByRole('textbox', { name: 'Rename Notes' });
+  fireEvent.change(input, { target: { value: 'Something else' } });
+  fireEvent.keyDown(input, { key: 'Escape' });
+  expect(screen.queryByRole('textbox', { name: 'Rename Notes' })).not.toBeInTheDocument();
+
+  fireEvent.doubleClick(screen.getByText('Notes'));
+  input = screen.getByRole('textbox', { name: 'Rename Notes' });
+  fireEvent.change(input, { target: { value: '   ' } });
+  await act(async () => { fireEvent.blur(input); });
+  expect(window.journal.blocks.updateSettings).not.toHaveBeenCalled();
+});
+
+test('tabs can be renamed with a double-click or F2', async () => {
+  await renderJournal();
+  fireEvent.keyDown(screen.getByRole('tab', { name: 'Goals' }), { key: 'F2' });
+  const input = screen.getByRole('textbox', { name: 'Rename Goals' });
+  fireEvent.change(input, { target: { value: 'Long-term goals' } });
+  await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }); });
+  expect(screen.getByRole('tab', { name: 'Long-term goals' })).toBeInTheDocument();
+});
+
+test('new sections default to never resetting', async () => {
+  await renderJournal();
+  fireEvent.click(screen.getByRole('button', { name: 'Add section' }));
+  const panel = screen.getByRole('dialog', { name: 'Add a section' });
+  expect(within(panel).getByRole('combobox', { name: 'Starts fresh' })).toHaveValue('never');
+  expect(within(panel).getByRole('radio', { name: 'Center' })).toHaveAttribute('aria-checked', 'true');
+  fireEvent.change(within(panel).getByRole('textbox', { name: 'Title' }), { target: { value: 'Ideas' } });
+  fireEvent.click(within(panel).getByRole('radio', { name: 'Left' }));
+  await act(async () => { fireEvent.click(within(panel).getByRole('button', { name: 'Add section' })); });
+
+  expect(window.journal.blocks.add).toHaveBeenCalledWith('Ideas', 'left', 'never');
+  expect(screen.queryByRole('dialog', { name: 'Add a section' })).not.toBeInTheDocument();
+  expect(screen.getByRole('status')).toHaveTextContent('Added “Ideas”');
+});
+
+test('the + on a section adds next to it', async () => {
+  await renderJournal();
+  fireEvent.click(screen.getByRole('button', { name: 'Add a section next to Tasks' }));
+  const panel = screen.getByRole('dialog', { name: 'Add a section' });
+  expect(within(panel).getByRole('radio', { name: 'Right' })).toHaveAttribute('aria-checked', 'true');
+});
+
+test('section settings open from the gear and close with Escape', async () => {
+  await renderJournal();
+  const gear = screen.getByRole('button', { name: 'Settings for Notes' });
+  fireEvent.click(gear);
+  expect(gear).toHaveAttribute('aria-expanded', 'true');
+  const panel = screen.getByRole('dialog', { name: 'Notes settings' });
+  expect(within(panel).getByRole('combobox', { name: 'Location' })).toHaveValue('center');
+  fireEvent.keyDown(document, { key: 'Escape' });
+  expect(screen.queryByRole('dialog', { name: 'Notes settings' })).not.toBeInTheDocument();
+});
+
+test('removing a section is immediate and can be undone, restoring links', async () => {
+  await renderJournal();
+  fireEvent.click(screen.getByRole('button', { name: 'Settings for Notes' }));
+  await act(async () => {
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Notes settings' })).getByRole('button', { name: 'Remove section' }));
+  });
+  expect(window.journal.blocks.remove).toHaveBeenCalledWith(1);
+  expect(screen.queryByText('Notes')).not.toBeInTheDocument();
+  const notice = screen.getByRole('status');
+  expect(notice).toHaveTextContent('Removed “Notes”. Its entries are kept.');
+
+  await act(async () => { fireEvent.click(within(notice).getByRole('button', { name: 'Undo' })); });
+  expect(window.journal.blocks.restore).toHaveBeenCalledWith(1, 'center', 0, [4]);
+});
+
+test('changing when a section starts fresh can be undone', async () => {
+  await renderJournal();
+  fireEvent.click(screen.getByRole('button', { name: 'Settings for Notes' }));
+  const panel = screen.getByRole('dialog', { name: 'Notes settings' });
+  await act(async () => {
+    fireEvent.change(within(panel).getByRole('combobox', { name: 'Starts fresh' }), { target: { value: 'weekly' } });
+  });
+  expect(window.journal.blocks.updateSettings).toHaveBeenCalledWith(1, { resetFrequency: 'weekly' }, '2026-10-22');
+  const notice = screen.getByRole('status');
+  expect(notice).toHaveTextContent('“Notes” now starts fresh every week.');
+  await act(async () => { fireEvent.click(within(notice).getByRole('button', { name: 'Undo' })); });
+  expect(window.journal.blocks.updateSettings).toHaveBeenLastCalledWith(1, { resetFrequency: 'daily' }, '2026-10-22');
+});
+
+test('moving a section from settings can be undone', async () => {
+  await renderJournal();
+  fireEvent.click(screen.getByRole('button', { name: 'Settings for Notes' }));
+  const panel = screen.getByRole('dialog', { name: 'Notes settings' });
+  await act(async () => {
+    fireEvent.change(within(panel).getByRole('combobox', { name: 'Location' }), { target: { value: 'footer' } });
+  });
+  expect(window.journal.blocks.move).toHaveBeenCalledWith(1, 'footer', 0);
+  const notice = screen.getByRole('status');
+  await act(async () => { fireEvent.click(within(notice).getByRole('button', { name: 'Undo' })); });
+  expect(window.journal.blocks.move).toHaveBeenLastCalledWith(1, 'center', 0);
+});
+
+test('undo notices disappear on their own', async () => {
+  await renderJournal();
+  fireEvent.doubleClick(screen.getByText('Notes'));
+  const input = screen.getByRole('textbox', { name: 'Rename Notes' });
+  fireEvent.change(input, { target: { value: 'Pages' } });
+  await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }); });
+  expect(screen.getByRole('status')).toBeInTheDocument();
+  await act(async () => { jest.advanceTimersByTime(8100); });
+  expect(screen.queryByRole('status')).not.toBeInTheDocument();
+});
+
+test('failed changes report an error', async () => {
+  await renderJournal();
+  jest.mocked(window.journal.blocks.updateSettings).mockRejectedValueOnce(new Error('nope'));
+  fireEvent.doubleClick(screen.getByText('Notes'));
+  const input = screen.getByRole('textbox', { name: 'Rename Notes' });
+  fireEvent.change(input, { target: { value: 'Pages' } });
+  await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }); });
+  expect(screen.getByRole('alert')).toHaveTextContent('Could not save this section setting.');
+  expect(screen.getByText('Notes')).toBeInTheDocument();
+});

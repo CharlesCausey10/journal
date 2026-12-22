@@ -442,6 +442,59 @@ mod tests {
     }
 
     #[test]
+    fn new_panels_default_to_never_and_removal_can_be_undone() -> Result<()> {
+        let root = tempdir()?;
+        let mut db = open(root.path())?;
+        let added = request(
+            &mut db,
+            "blocks:add",
+            &json!({"label":"Ideas","placement":"left"}),
+        )?;
+        assert_eq!(added["resetFrequency"], "never");
+        let weekly = request(
+            &mut db,
+            "blocks:add",
+            &json!({"label":"Plans","placement":"left","resetFrequency":"weekly"}),
+        )?;
+        assert_eq!(weekly["resetFrequency"], "weekly");
+        assert!(request(
+            &mut db,
+            "blocks:add",
+            &json!({"label":"Bad","placement":"left","resetFrequency":"hourly"})
+        )
+        .is_err());
+        let id = added["id"].clone();
+        request(
+            &mut db,
+            "blocks:update-settings",
+            &json!({"id":weekly["id"],"settings":{"previousEntryBlockId":id},"anchorDate":"2099-01-01"}),
+        )?;
+        request(&mut db, "blocks:remove", &id)?;
+        let listed = request(&mut db, "blocks:list", &Value::Null)?;
+        assert!(listed.as_array().unwrap().iter().all(|b| b["id"] != id));
+        let restored = request(
+            &mut db,
+            "blocks:restore",
+            &json!({"id":id,"placement":"left","position":0,"linkedBlockIds":[weekly["id"]]}),
+        )?;
+        let left = restored
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|b| b["placement"] == "left")
+            .collect::<Vec<_>>();
+        assert_eq!(left[0]["id"], id);
+        assert_eq!(left[1]["previousEntryBlockId"], id);
+        assert!(request(
+            &mut db,
+            "blocks:restore",
+            &json!({"id":id,"placement":"left","position":0})
+        )
+        .is_err());
+        Ok(())
+    }
+
+    #[test]
     fn failed_import_and_restore_do_not_replace_data() -> Result<()> {
         let root = tempdir()?;
         let damaged = root.path().join("damaged");

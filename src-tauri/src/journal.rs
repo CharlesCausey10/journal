@@ -244,6 +244,30 @@ fn move_panel(db: &Connection, input: &Value) -> Result<Value> {
     }
     Ok(json!(blocks(db)?))
 }
+// Undo a removal: reactivate the panel, put it back where it was, and relink
+// panels whose "previous entry" links were cleared when it was removed.
+fn restore_panel(db: &Connection, input: &Value) -> Result<Value> {
+    let id = integer(&input["id"])?;
+    let restored = db.execute(
+        "UPDATE blocks SET is_active=1 WHERE id=? AND is_active=0",
+        [id],
+    )?;
+    ensure!(restored > 0, "Panel cannot be restored");
+    move_panel(db, input)?;
+    if block(db, id)?["previousEntryBlockId"].is_null() {
+        if let Some(linked) = input["linkedBlockIds"].as_array() {
+            for linked_id in linked {
+                let linked_id = integer(linked_id)?;
+                ensure!(linked_id != id, "Invalid linked panel");
+                db.execute(
+                    "UPDATE blocks SET previous_entry_block_id=? WHERE id=? AND is_active=1 AND previous_entry_block_id IS NULL",
+                    params![id, linked_id],
+                )?;
+            }
+        }
+    }
+    Ok(json!(blocks(db)?))
+}
 fn resize(db: &Connection, input: &Value) -> Result<Value> {
     let placement = string(&input["placement"])?;
     let value = input["sizeValue"].as_f64().context("Invalid size")?;
@@ -312,9 +336,13 @@ pub fn request(db: &mut Connection, action: &str, input: &Value) -> Result<Value
         }
         "blocks:list" => json!(blocks(&tx)?),
         "blocks:add" => {
-            tx.execute("INSERT INTO blocks(label,placement,position) SELECT ?1,?2,coalesce(max(position)+1,0) FROM blocks WHERE placement=?2",params![label(&input["label"])?,placement(input)?])?;
+            // New sections keep their text until the user picks a reset schedule.
+            let frequency = input["resetFrequency"].as_str().unwrap_or("never");
+            period(&today(), frequency)?;
+            tx.execute("INSERT INTO blocks(label,placement,position,reset_frequency) SELECT ?1,?2,coalesce(max(position)+1,0),?3 FROM blocks WHERE placement=?2",params![label(&input["label"])?,placement(input)?,frequency])?;
             block(&tx, tx.last_insert_rowid())?
         }
+        "blocks:restore" => restore_panel(&tx, input)?,
         "blocks:remove" => {
             let id = integer(input)?;
             let removed = tx.execute(
