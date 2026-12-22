@@ -3,7 +3,7 @@ const { fixupPluginRules } = require('@eslint/compat');
 const js = require('@eslint/js');
 const globals = require('globals');
 const toolingRequire = createRequire(
-  require.resolve('./.erb/tooling/package.json'),
+  require.resolve('./tooling/package.json'),
 );
 const tsPlugin = toolingRequire('@typescript-eslint/eslint-plugin');
 const tsParser = toolingRequire('@typescript-eslint/parser');
@@ -20,7 +20,6 @@ module.exports = [
   {
     ignores: [
       '**/node_modules/**',
-      '.erb/dll/**',
       'release/app/dist/**',
       'release/build/**',
       'coverage/**', 'output/**', 'dist/**', 'prototypes/**', 'legacy/**', 'src-tauri/**',

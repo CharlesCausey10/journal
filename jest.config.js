@@ -1,6 +1,6 @@
 const { createRequire } = require('node:module');
 const toolingRequire = createRequire(
-  require.resolve('./.erb/tooling/package.json'),
+  require.resolve('./tooling/package.json'),
 );
 
 module.exports = {
@@ -8,9 +8,9 @@ module.exports = {
   moduleDirectories: ['node_modules', 'src'],
   moduleFileExtensions: ['js', 'jsx', 'ts', 'tsx', 'json'],
   moduleNameMapper: {
-    '\\.svg\\?react$': '<rootDir>/.erb/mocks/svgComponentMock.js',
+    '\\.svg\\?react$': '<rootDir>/tooling/mocks/svgComponentMock.js',
     '\\.(jpg|jpeg|png|gif|eot|otf|webp|svg|ttf|woff|woff2|mp4|webm|wav|mp3|m4a|aac|oga)$':
-      '<rootDir>/.erb/mocks/fileMock.js',
+      '<rootDir>/tooling/mocks/fileMock.js',
     '\\.(css|less|sass|scss)$': 'identity-obj-proxy',
   },
   setupFiles: ['./scripts/test-setup.cjs'],
