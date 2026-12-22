@@ -2,7 +2,7 @@
 
 A daily journal for your desktop that you arrange yourself. Put notes, tasks and lists where you want them, choose how often each one starts fresh, and keep everything in a database on your own computer.
 
-**[Download the latest release](https://github.com/CharlesCausey10/journal/releases/latest)** for Windows, macOS or Linux.
+**[Try it in your browser](https://charlescausey10.github.io/journal/)** with sample entries, or **[download the latest release](https://github.com/CharlesCausey10/journal/releases/latest)** for Windows, macOS or Linux.
 
 ![The Journal window. Notes and "For tomorrow" are in the center, yesterday's note is on the left, and a task checklist is on the right.](docs/images/journal.png)
 
@@ -59,7 +59,7 @@ Development uses a separate journal. Run `npm run build` to build the full appli
 
 ## Browser demo
 
-The demo runs this same source in a browser, with the Rust database code compiled to WebAssembly. See [demo/README.md](demo/README.md) for how it works and how to publish it.
+The [browser demo](https://charlescausey10.github.io/journal/) runs this same source, with the Rust database code compiled to WebAssembly. It updates whenever `main` changes. See [demo/README.md](demo/README.md) for how it works.
 
 ## Local data and recovery
 

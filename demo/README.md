@@ -25,4 +25,4 @@ The workflow builds the demo, so this is only needed to try it locally.
 
 ## Publish it
 
-In the repository's **Settings > Pages**, set **Source** to **GitHub Actions**, then run the "Browser demo" workflow on `main`. After that, every change to `main` updates the demo. Nothing is published while Pages is off.
+Every change to `main` updates <https://charlescausey10.github.io/journal/>. In a fork, first set **Source** to **GitHub Actions** in **Settings > Pages**, then run the "Browser demo" workflow on `main`.
